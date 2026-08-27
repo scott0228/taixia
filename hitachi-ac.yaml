@@ -1,0 +1,86 @@
+substitutions:
+  devicename: hitachi-ac
+  upper_devicename: "Hitachi AC"
+
+esphome:
+  name: $devicename
+  friendly_name: ${upper_devicename}
+
+external_components:
+  - source: github://tsunglung/taixia@master
+    components: [ taixia ]
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  output_power: 5dB     # SuperMini 天線缺陷:TX 失真,降功率改善(8.5dB 仍丟包 → 降到 5dB)
+  power_save_mode: none # 預設 LIGHT 會造成高延遲與 mDNS 廣播丟失
+  ap:
+    password: "admin1234"
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG   # C3 走 USB 日誌,不佔用 GPIO21/20 的 UART
+
+api:
+ota:
+  - platform: esphome
+
+uart:
+  id: uart_taixia
+  tx_pin: GPIO21
+  rx_pin: GPIO20
+  baud_rate: 9600
+#  debug:              # 首次除錯時打開,確認有收到冷氣封包後關掉
+#    direction: BOTH
+
+taixia:
+  sa_id: 1
+
+# taixia 元件必須搭配 binary_sensor / number / switch,缺一編譯會失敗
+binary_sensor:
+  - platform: status
+    name: "Status"
+
+button:
+  - platform: restart
+    name: "Restart"
+
+number:
+  - platform: taixia
+    type: airconditioner
+    off_timer:
+      name: "Off Timer"
+    on_timer:
+      name: "On Timer"
+
+switch:
+  - platform: taixia
+    type: airconditioner
+    power:
+      name: "Power Switch"
+
+climate:
+  - platform: taixia
+    name: ${upper_devicename}
+    supported_modes: [COOL, HEAT, DRY, FAN_ONLY]
+    supported_fan_modes: [LOW, MEDIUM, HIGH, AUTO]
+
+sensor:
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+  - platform: taixia
+    type: airconditioner
+    temperature_indoor:
+      name: ${upper_devicename} Indoor Temperature
+
+text_sensor:
+  - platform: taixia
+    brand:
+      name: ${upper_devicename} Brand
+    model:
+      name: ${upper_devicename} Model

@@ -106,7 +106,7 @@ RAS-28HQK、RAS-36NJP、RAD-36NT、RAD-63NK、RAD-71NJP、RAD-71NP 等。
 
 | 板子 | TX(→冷氣 pin3) | RX(←冷氣 pin4,經降壓) | 供電 | 備註 |
 |------|------------------|--------------------------|------|------|
-| ESP32-C3 SuperMini | GPIO21 | GPIO20 | 5V 腳 | 記得 `output_power: 8.5dB`(天線缺陷) |
+| ESP32-C3 SuperMini | GPIO21 | GPIO20 | 5V 腳 | 記得 `output_power: 5dB` + `power_save_mode: none`(天線缺陷,見常見雷點) |
 | M5Stack Atom Lite | GPIO26(Grove) | GPIO32(Grove) | Grove 5V | 範例最多、最省事 |
 | NodeMCU V2(ESP8266) | D8 / GPIO15 | D7 / GPIO13 | VIN | 用 UART0 swap 腳位,避開 CP2102 干擾 |
 | Wemos D1 Mini(ESP8266) | TX / GPIO1 | RX / GPIO3 | 5V 腳 | `logger: baud_rate: 0` 必須 |
@@ -135,12 +135,13 @@ esp32:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  output_power: 8.5dB   # SuperMini 天線缺陷的通用解法,不穩就加
+  output_power: 5dB     # SuperMini 天線 TX 失真,降功率解決(8.5dB 實測仍丟包 10-50%,5dB 後 0%)
+  power_save_mode: none # ESP32 預設 LIGHT 省電會壓抑 mDNS 廣播 → HA 探索不到、ping 數百 ms
   ap:
     password: "admin1234"
 
 logger:
-  baud_rate: 0   # 關閉 UART 日誌,避免干擾
+  hardware_uart: USB_SERIAL_JTAG   # C3 日誌走 USB,不佔 GPIO21/20,可保留;ESP8266 才需要 baud_rate: 0
 
 api:
 ota:
@@ -155,6 +156,26 @@ uart:
 #    direction: BOTH
 
 taixia:
+  sa_id: 1
+
+# taixia 元件必須搭配 binary_sensor / number / switch,缺一編譯會失敗
+binary_sensor:
+  - platform: status
+    name: "Status"
+
+number:
+  - platform: taixia
+    type: airconditioner
+    off_timer:
+      name: "Off Timer"
+    on_timer:
+      name: "On Timer"
+
+switch:
+  - platform: taixia
+    type: airconditioner
+    power:
+      name: "Power Switch"
 
 climate:
   - platform: taixia
@@ -239,7 +260,9 @@ Atom Lite 方案替代零件:
 ## 9. 常見雷點
 
 - **沒回應** → pin3/pin4(TX/RX)對調再試;確認 `baud_rate: 9600`、`logger: baud_rate: 0`。
-- **開機就重開/不穩** → 檢查 5V 供電接對腳(要接 5V/VIN,不是 3V3);SuperMini 加 `output_power: 8.5dB`。
+- **開機就重開/不穩** → 檢查 5V 供電接對腳(要接 5V/VIN,不是 3V3);SuperMini 加 `output_power: 5dB`。
+- **HA 探索不到/ping 延遲數百 ms** → ESP32 預設 Wi-Fi 省電(LIGHT)會壓抑 mDNS 廣播,加 `power_save_mode: none`。
+- **RSSI 好(-50~-60dB)但丟包嚴重** → SuperMini 天線缺陷是「發射失真」:板子收得到、AP 收不好,把 `output_power` 一路往下調(實測 8.5dB 不夠,5dB 丟包歸零)。
 - **ESP8266 (NodeMCU) 通訊時好時壞** → 沒插 USB 時 CP2102 拖累 RX 線,改用 D7/D8(UART0 swap)。
 - **接頭插不進去** → 買錯系列了:日立是 JST **PA**(2.0mm 帶卡扣),不是 PH(2.0mm 無扣)也不是 XH(2.5mm)。
 - **拔接頭** → 先按住卡扣再拔,不要硬拉。
