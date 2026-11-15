@@ -17,7 +17,7 @@ esp32:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  output_power: 5dB     # SuperMini 天線缺陷:TX 失真,降功率改善(8.5dB 仍丟包 → 降到 5dB)
+  output_power: 8.5dB   # SuperMini 天線缺陷:TX 失真,降功率改善(8.5dB 是 ESPHome 允許的下限)
   power_save_mode: none # 預設 LIGHT 會造成高延遲與 mDNS 廣播丟失
   ap:
     password: "admin1234"
@@ -39,6 +39,7 @@ uart:
 
 taixia:
   sa_id: 1
+  response_time: 50000  # 微秒。送出指令後先等 50ms 再收回覆,否則寫入指令會 command timeout、連續指令互撞
 
 # taixia 元件必須搭配 binary_sensor / number / switch,缺一編譯會失敗
 binary_sensor:
@@ -48,6 +49,19 @@ binary_sensor:
 button:
   - platform: restart
     name: "Restart"
+  - platform: safe_mode
+    name: "Safe Mode Boot"
+    entity_category: diagnostic
+  - platform: taixia
+    type: airconditioner
+    get_info:
+      name: "Get Info"
+    energy_reset:
+      name: "Reset Energy Consumption"
+    operating_hours:
+      name: "Reset Operating Hours"
+    filter_clean_hours:
+      name: "Reset Filter Clean Hours"
 
 number:
   - platform: taixia
@@ -56,31 +70,75 @@ number:
       name: "Off Timer"
     on_timer:
       name: "On Timer"
+    sleep_timer:
+      name: "Sleep Timer"
+
+select:
+  - platform: taixia
+    type: airconditioner
+    display_mode:
+      name: "Display Mode"
+    swing_horizontal_level:
+      name: "Swing Horizontal Level"
 
 switch:
   - platform: taixia
     type: airconditioner
     power:
       name: "Power Switch"
+    swing_vertical:
+      name: "Swing Vertical"
+    swing_horizontal:
+      name: "Swing Horizontal"
+    mildew_proof:
+      name: "Mildew Proof"
+    beeper:
+      name: "Buzzer"
+    frost_wash:
+      name: "Frost Wash"
 
 climate:
   - platform: taixia
     name: ${upper_devicename}
     supported_modes: [COOL, HEAT, DRY, FAN_ONLY]
     supported_fan_modes: [LOW, MEDIUM, HIGH, AUTO]
+    supported_swing_modes: [VERTICAL, HORIZONTAL, BOTH]
+    supported_presets: [BOOST, COMFORT, ECO]
 
 sensor:
   - platform: wifi_signal
     name: "WiFi Signal"
     update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+    filters:
+      - lambda: return x / 3600;
+    unit_of_measurement: "h"
+    accuracy_decimals: 1
+  - platform: internal_temperature
+    name: "ESP32 Temperature"
   - platform: taixia
     type: airconditioner
     temperature_indoor:
       name: ${upper_devicename} Indoor Temperature
+    humidity_indoor:
+      name: "Humidity Indoor"
+    temperature_outdoor:
+      name: "Temperature Outdoor"
+    energy_consumption:
+      name: "Energy"
+    operating_hours:
+      name: "Operating Hours"
+    error_code:
+      name: "Error Code"
+    filter_clean_hours:
+      name: "Filter Clean Hours"
 
+# taixia 元件要求一定要有 text_sensor,但不能用 taixia 的 brand/model:
+# 日立回傳的 Brand 不是合法 UTF-8,會讓 Home Assistant 的 API 連線解析失敗而不斷重連
 text_sensor:
-  - platform: taixia
-    brand:
-      name: ${upper_devicename} Brand
-    model:
-      name: ${upper_devicename} Model
+  - platform: version
+    name: "ESPHome Version"
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
