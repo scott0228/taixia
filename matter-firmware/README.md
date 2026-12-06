@@ -6,7 +6,7 @@
 
 ## 實測規格（ESP32-C3 SuperMini 4MB Flash / 400KB SRAM）
 
-- **建置工具鏈**：ESP-IDF `v5.5` + `espressif/esp_matter` Managed Component（自動由 ESP Component Registry 拉取，無需手動編譯 `connectedhomeip`）
+- **建置工具鏈**：ESP-IDF `v5.5` + `espressif/esp_matter` `~1.6.1` Managed Component（自動由 ESP Component Registry 拉取，無需手動編譯 `connectedhomeip`）
 - **實測韌體體積**：`1,661,248 bytes`（`1.58 MiB`），在 4MB 雙 OTA 分區（`ota_0` / `ota_1` 各 `0x1E0000` = `1.88 MiB`）中尚餘 **304 KB（16%）** 空間
 - **實測靜態 DRAM**：`192,822 bytes`（60.01%），保留 `128,474 bytes` 餘裕
 - **硬體修正**：開機與 Wi-Fi 連線時自動套用 `5.0 dBm` 最大 TX 功率（消除 SuperMini 天線發射失真）與 `WIFI_PS_NONE`（確保 mDNS / IPv6 探索不掉包）
