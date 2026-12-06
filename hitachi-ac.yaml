@@ -7,7 +7,9 @@ esphome:
   friendly_name: ${upper_devicename}
 
 external_components:
-  - source: github://tsunglung/taixia@master
+  - source:
+      type: local
+      path: components   # 用 repo 內的元件(含 UART 逾時等修正),不再從 GitHub 拉
     components: [ taixia ]
 
 esp32:

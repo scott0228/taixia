@@ -476,6 +476,10 @@ using namespace esphome::climate;
   void TaiXiaClimate::handle_response(std::vector<uint8_t> &response) {
     uint8_t i;
     auto mode = CLIMATE_MODE_AUTO;
+    // 本機修改：機器關掉快速、節電等項目時，卡片要回到「無」；下面讀到開啟才會再設定
+    // 只有完整狀態才重設，6 位元組的指令回應不算
+    if (response[0] > 6)
+      this->preset = climate::CLIMATE_PRESET_NONE;
     uint16_t value;
     uint8_t swing_vertical = 0;
     uint8_t swing_vertical_level = -1;

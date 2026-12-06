@@ -1,3 +1,4 @@
+#include "esphome/core/application.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "taixia.h"
@@ -45,12 +46,16 @@ static const uint32_t RX_STALE_MS = 250;
 
     if (this->response_time_ != 0) {
       delayMicroseconds(this->response_time_);
-      while (!available() && timeout > 0) {
-        timeout--;
-        if (timeout == 0) {
-            ESP_LOGE(TAG, "command timeout!");
+      // 本機修改：原本用迴圈次數計時，RTL8720C 上不到 1ms 就逾時，冷氣來不及回應，
+      // 下一個指令緊接送出就被冷氣丟掉；改成真的等到回應（最多 300ms）
+      const uint32_t wait_start = millis();
+      while (available() < rlen) {
+        if (millis() - wait_start > 300) {
+            ESP_LOGW(TAG, "command timeout!");
             return false;
         }
+        App.feed_wdt();
+        delay(1);
       }
     }
     this->flush();
