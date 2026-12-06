@@ -125,7 +125,9 @@ esphome:
   friendly_name: ${upper_devicename}
 
 external_components:
-  - source: github://tsunglung/taixia@master
+  - source:
+      type: local
+      path: components   # 用 repo 內的元件(含 UART 逾時等修正,見 §9),不要直接拉 github master
     components: [ taixia ]
 
 esp32:
@@ -254,6 +256,30 @@ Atom Lite 方案替代零件:
 | **ULTRON 奧創控制器** | $529 | 零(用原廠 App)/ 高(刷 ESPHome) | 自家 App+Google;刷機後 HA 本地 | <https://shopee.tw/product/1452820225/44958446749>;倉庫有 `climate-ultron.yaml` |
 | **自組 C3 SuperMini** | ~$270 | 低(免焊) | HA 本地 | 本文件主角 |
 | **自組 Atom Lite** | ~$400 | 中(要焊線) | HA 本地 | 倉庫範例最多的板子 |
+| **原廠模組自刷 ESPHome** | 0(用現有 RC-W04XE/W05XE) | 高(拆模組、UART 刷機) | HA 本地 | 晶片 Realtek RTL8720CM(LibreTiny);見下方說明 |
+| **Pharaoh 代刷(ESPHome/Matter 版)** | NT$499/顆+運費 | 低(寄模組) | HA 本地 或 Apple Home(Matter) | <https://pharaoh-iot.com>;不提供技術支援 |
+
+### 原廠 Wi-Fi 模組直接刷 ESPHome(免加板子)
+
+日立原廠模組 **RC-W04XE / RC-W05XE** 的晶片是 **Realtek RTL8720CM**(AmebaZ2),ESPHome 透過 LibreTiny 可直接跑(`rtl87xx`,board `generic-rtl8720cm-4mb-1712k`)。基本版原始碼:<https://github.com/pharaoh-iot/hitachi-esphome>(LGPL-2.1)。
+
+- 已測:RA-40HR(RC-W04XE)、RAS-50NJP1(RC-W05XE)、除濕機 RD-240HH / RD-360HH1 / RD-18FC。
+- 需要:USB-TTL ×2(一片 3.3V 訊號、一片 5V 供電)、330Ω 電阻(J15 進下載模式)、[ltchiptool](https://github.com/libretiny-eu/ltchiptool);接線見該 repo 的 `wiring-rc-w04xe.svg`。
+- ⚠️ **0x1000~0x3FFF 是每顆模組自己的系統資料,寫入時一定要保留。** 原廠韌體請自行備份。
+- 優點:原廠天線,沒有 SuperMini 的 TX 失真問題;不用另外接線。
+- 代價:失去原廠保固、原廠 App 不能再用。
+
+### 想用 Apple Home / Matter?
+
+| 做法 | 要改韌體 | 備註 |
+|------|----------|------|
+| **HA HomeKit Bridge**(推薦,DIY 版) | 否 | HA 內建整合,`climate` 會對應成 Apple Home 冷暖氣機;建議用 accessory mode。HA 要常開 |
+| **HA → Matter 橋接** | 否 | [Home-Assistant-Matter-Hub](https://github.com/t0bst4r/home-assistant-matter-hub) 或 Matterbridge,可給 Google/Alexa/SmartThings |
+| **Pharaoh Matter 版代刷** | 是(原廠模組) | Matter over Wi-Fi(2.4GHz)、未經 CSA 認證(Apple Home 顯示「未認證配件」)、已測 Apple Home/Alexa;Matter 版原始碼未公開 |
+| ESPHome 原生 Matter | — | 截至 2026-12 官方未支援;第三方 esphome-matter 仍是實驗版,且沒有 climate 對應 |
+| ESPHome 原生 HomeKit([HAP-ESPHome](https://github.com/rednblkx/HAP-ESPHome)) | 是 | 只支援 light/lock/switch/sensor/fan,**不支援 climate**,冷氣不適用 |
+
+遠端控制與自動化都需要家庭中樞(HomePod / Apple TV)。
 
 ---
 
@@ -266,6 +292,9 @@ Atom Lite 方案替代零件:
 - **ESP8266 (NodeMCU) 通訊時好時壞** → 沒插 USB 時 CP2102 拖累 RX 線,改用 D7/D8(UART0 swap)。
 - **接頭插不進去** → 買錯系列了:日立是 JST **PA**(2.0mm 帶卡扣),不是 PH(2.0mm 無扣)也不是 XH(2.5mm)。
 - **拔接頭** → 先按住卡扣再拔,不要硬拉。
+- **log 一直出現 `command timeout`、連續下指令冷氣沒反應** → 原版 taixia 等回應是用「迴圈次數」計時,晶片太快時不到 1ms 就判逾時,下一個指令緊接送出被冷氣丟掉。本 repo 的 `components/taixia` 已移植 [pharaoh-iot/hitachi-esphome](https://github.com/pharaoh-iot/hitachi-esphome) 的修正(改用 `millis()` 真的等,最多 300ms),yaml 必須用 local `components/` 才吃得到。舊的繞法是 `taixia: response_time: 50000`(每個指令固定卡 50ms),套用修正後可逐步調低。
+- **binary_sensor 狀態在 HA 不更新** → 同上修正:原版先寫 `this->state` 再 publish,新版 ESPHome 判定「沒變」不通知 HA。
+- **冷氣關掉節電/快速後,HA 卡片 preset 還停在 ECO/BOOST** → 同上修正:收到完整狀態時先把 preset 重設為 NONE。
 
 ---
 
@@ -274,6 +303,7 @@ Atom Lite 方案替代零件:
 - taixia 專案(本 repo):<https://github.com/tsunglung/taixia>
   - 機型範例:`examples/Hitachi/airconditioner/`
   - C3 範例:`examples/Hitachi/dehumidifier/dehumidifier-luatOS-c3.yaml`
+- Pharaoh 日立原廠模組刷 ESPHome(RTL8720CM,含 taixia 修正):<https://github.com/pharaoh-iot/hitachi-esphome>
 - xangin 的 TaiSEIA ESPHome 範例:<https://github.com/xangin/TaiSEIA_ESPhome_samples>
 - 勝勝的部落格(RD-160HH 除濕機改裝實戰):<https://blog.gnehs.net/esphome-hitachi-dehumidifier/>
 - FB 社團「台灣ESP32愛玩」:TaiSEIA 相關討論很多
