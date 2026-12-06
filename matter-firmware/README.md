@@ -1,0 +1,106 @@
+# TaiXia Matter 原生韌體（ESP32-C3 + ESP-IDF + esp-matter）
+
+將日立分離式冷氣（TaiSEIA 4-pin UART 埠）直接轉為 **原生 Matter over Wi-Fi** 裝置，不需依賴 Home Assistant，可透過 Matter Multi-Admin 同時配對 **Apple Home、Google Home、Amazon Alexa**（亦可同時加入 Home Assistant Matter Server）。
+
+---
+
+## 實測規格（ESP32-C3 SuperMini 4MB Flash / 400KB SRAM）
+
+- **建置工具鏈**：ESP-IDF `v5.5` + `espressif/esp_matter` Managed Component（自動由 ESP Component Registry 拉取，無需手動編譯 `connectedhomeip`）
+- **實測韌體體積**：`1,661,248 bytes`（`1.58 MiB`），在 4MB 雙 OTA 分區（`ota_0` / `ota_1` 各 `0x1E0000` = `1.88 MiB`）中尚餘 **304 KB（16%）** 空間
+- **實測靜態 DRAM**：`192,822 bytes`（60.01%），保留 `128,474 bytes` 餘裕
+- **硬體修正**：開機與 Wi-Fi 連線時自動套用 `5.0 dBm` 最大 TX 功率（消除 SuperMini 天線發射失真）與 `WIFI_PS_NONE`（確保 mDNS / IPv6 探索不掉包）
+- **無線更新**：內建輕量區網 HTTP OTA（`POST /ota` + `X-OTA-Token`），並啟用 Bootloader 自動回滾保護（新版本連網穩定運行 30 秒後自動確認有效）
+
+---
+
+## Matter Endpoint 對應（預設 EP 1 ~ EP 10 全啟用）
+
+| Endpoint | 裝置類型 | 功能 | TaiSEIA Service ID |
+| :--- | :--- | :--- | :--- |
+| **EP 1** | Thermostat (`0x0301`) + Fan Control (`0x0202`) | 開關、模式（冷/暖/除濕/送風/自動）、目標溫度（16–32°C）、室內溫度、風速（自動/低/中/高） | `0x00`, `0x01`, `0x02`, `0x03`, `0x04` |
+| **EP 2** | Humidity Sensor (`0x0307`) | 室內相對濕度 | `0x14` |
+| **EP 3** | Temperature Sensor (`0x0302`) | 室外溫度 | `0x21` |
+| **EP 4** | On/Off Plug-in Unit (`0x010A`) | 上下擺風 | `0x0E` / `0x0F` |
+| **EP 5** | On/Off Plug-in Unit (`0x010A`) | 左右擺風（關閉時自動回正置中） | `0x10` / `0x11` |
+| **EP 6** | On/Off Plug-in Unit (`0x010A`) | 節電模式（ECO） | `0x1B` |
+| **EP 7** | On/Off Plug-in Unit (`0x010A`) | 速冷模式（BOOST） | `0x1A` |
+| **EP 8** | On/Off Plug-in Unit (`0x010A`) | 機體防霉 | `0x17` |
+| **EP 9** | On/Off Plug-in Unit (`0x010A`) | 凍結洗淨 | `0x39` |
+| **EP 10** | On/Off Plug-in Unit (`0x010A`) | 蜂鳴器（已內建日立反相邏輯 `0=開, 1=靜音`） | `0x1E` |
+
+> 可透過 `idf.py menuconfig` → **TaiXia Matter Air Conditioner Configuration** 自由開關 EP 2 ~ EP 10、修改 UART 腳位、調整 Wi-Fi 功率與設定自訂 `X-OTA-Token`。
+
+---
+
+## 建置與首次 USB 燒錄
+
+> ⚠️ **首次從 ESPHome 切換至本韌體必須透過 USB 燒錄**（因分區表結構不同，無法透過 ESPHome OTA 直刷）。完成首次燒錄後，後續版本更新全部走區網 HTTP OTA。
+
+```bash
+# 1. 載入 ESP-IDF 環境（自動選用 Python 3.12 與 ccache）
+source matter-firmware/scripts/env.sh
+
+# 2. 進入專案目錄
+cd matter-firmware
+
+# 3. （建議）自訂 OTA Token 或依機型增減 Endpoint
+idf.py menuconfig
+
+# 4. 編譯 ESP32-C3 韌體
+idf.py build
+
+# 5. USB 連接 ESP32-C3 SuperMini 並燒錄＋檢視序列埠日誌（取得配對碼 / QR Code）
+idf.py -p /dev/cu.usbmodem* flash monitor
+```
+
+---
+
+## 配對流程（Multi-Admin）
+
+1. 開啟序列埠監控（`idf.py monitor`），在開機日誌中可看到 Matter **Manual Pairing Code**（預設測試碼通常為 `34970112332`）與 **QR Code URL**。
+2. 開啟 **Apple 家庭 App** →「加入配件」→ 掃描 QR Code 或輸入手動配對碼：
+   - 若跳出「未認證配件」提示，選擇「仍然加入」即可（DIY 測試憑證的正常行為）。
+   - 配對過程會經由 BLE 將您的 2.4GHz Wi-Fi 憑證寫入 ESP32-C3；配對完成後自動連網並釋放 BLE 記憶體。
+3. **同時加入 Google Home / Alexa / Home Assistant**：
+   - 在 Apple 家庭 App 點開此配件設定 →「開啟配對模式」→ 複製 11 位共享配對碼。
+   - 在 Google Home / Alexa App 選擇「加入 Matter 裝置」貼上共享碼即可同步控制。
+4. **恢復出廠設定（清除所有配對）**：按住 ESP32-C3 SuperMini 板載 **BOOT 鍵（GPIO9）5 秒**即可清除 Matter Fabric 並重啟進入配對模式。
+
+---
+
+## 區網無線 HTTP OTA 更新
+
+確認裝置取得區網 IP 後（可從路由器或序列埠日誌查詢）：
+
+```bash
+# 查詢韌體版本、運作分區（ota_0/ota_1）、剩餘 Heap、Wi-Fi RSSI 與冷氣狀態
+curl http://<device-ip>/status
+
+# 編譯新版本後，直接透過 HTTP POST 推送升級
+curl -X POST http://<device-ip>/ota \
+  -H "X-OTA-Token: taixia-ota-change-me" \
+  --data-binary @matter-firmware/build/taixia-matter.bin
+```
+
+- 升級完成後裝置會在 1 秒後自動重啟並切換至另一 OTA 分區，**所有 Matter 配對與 Wi-Fi 設定皆保存在 NVS 中不會遺失**。
+- 若新版本啟動異常無法連網並穩定運作 30 秒，Bootloader 會在下次重啟時**自動回滾**至上一個正常分區。
+
+---
+
+## 單元測試（本機 macOS 執行）
+
+驗證 TaiSEIA 封包編碼、XOR checksum、蜂鳴器反相、擺風優先邏輯與非阻塞斷幀重同步：
+
+```bash
+clang++ -std=c++17 -Wall -Wextra -Werror -I matter-firmware/main \
+  matter-firmware/main/taixia_codec.cpp \
+  matter-firmware/tests/test_taixia_codec.cpp \
+  -o /tmp/test_taixia_codec && /tmp/test_taixia_codec
+
+# 同步策略：FanControl 百分比對應、Matter 寫入後強制完整同步、UART 狀態回應期間禁止寫入
+clang++ -std=c++17 -Wall -Wextra -Werror -I matter-firmware/main \
+  matter-firmware/main/sync_policy.cpp \
+  matter-firmware/tests/test_sync_policy.cpp \
+  -o /tmp/test_sync_policy && /tmp/test_sync_policy
+```

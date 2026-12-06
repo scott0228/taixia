@@ -1,0 +1,105 @@
+menu "TaiXia Matter Air Conditioner Configuration"
+
+    config TAIXIA_UART_PORT
+        int "UART port number"
+        default 1
+        range 0 1
+        help
+            UART controller used to communicate with the Hitachi TaiSEIA port.
+            ESP32-C3 has UART0 and UART1; UART1 avoids console conflicts.
+
+    config TAIXIA_UART_TX_GPIO
+        int "UART TX GPIO (to AC Pin3 Rx)"
+        default 21
+        range 0 21
+
+    config TAIXIA_UART_RX_GPIO
+        int "UART RX GPIO (from AC Pin4 Tx via level shifter)"
+        default 20
+        range 0 21
+
+    config TAIXIA_POLL_INTERVAL_MS
+        int "Status polling interval (ms)"
+        default 15000
+        range 3000 120000
+
+    config TAIXIA_CMD_DELAY_MS
+        int "Post-write settle delay before reading ACK (ms)"
+        default 50
+        range 10 200
+
+    config TAIXIA_CMD_TIMEOUT_MS
+        int "Command ACK timeout (ms)"
+        default 300
+        range 100 1000
+
+    config TAIXIA_WIFI_MAX_TX_POWER_QDBM
+        int "Wi-Fi max TX power (in 0.25 dBm units; 20 = 5 dBm, 34 = 8.5 dBm)"
+        default 20
+        range 8 80
+        help
+            ESP32-C3 SuperMini has antenna TX distortion at high power.
+            20 (= 5.0 dBm) is field-tested for 0% packet loss.
+
+    config TAIXIA_OTA_HTTP_PORT
+        int "HTTP OTA server port"
+        default 80
+        range 1 65535
+
+    config TAIXIA_OTA_TOKEN
+        string "HTTP OTA X-OTA-Token header secret"
+        default "taixia-ota-change-me"
+        help
+            Clients must pass this value in the X-OTA-Token HTTP header when POSTing to /ota.
+
+    config TAIXIA_OTA_CONFIRM_DELAY_SEC
+        int "Uptime before marking new OTA firmware valid (seconds)"
+        default 30
+        range 10 300
+
+    config TAIXIA_FACTORY_RESET_GPIO
+        int "Factory reset button GPIO (active low)"
+        default 9
+        range 0 21
+        help
+            Hold this button (BOOT on ESP32-C3 SuperMini) for 5 seconds to factory reset Matter fabrics.
+
+    menu "Enabled Matter Endpoints"
+        config TAIXIA_EP_INDOOR_HUMIDITY
+            bool "EP 2: Indoor Humidity Sensor"
+            default y
+
+        config TAIXIA_EP_OUTDOOR_TEMP
+            bool "EP 3: Outdoor Temperature Sensor"
+            default y
+
+        config TAIXIA_EP_SWING_VERTICAL
+            bool "EP 4: Vertical Swing Switch"
+            default y
+
+        config TAIXIA_EP_SWING_HORIZONTAL
+            bool "EP 5: Horizontal Swing Switch"
+            default y
+
+        config TAIXIA_EP_ECO
+            bool "EP 6: ECO Mode Switch"
+            default y
+
+        config TAIXIA_EP_BOOST
+            bool "EP 7: BOOST Mode Switch"
+            default y
+
+        config TAIXIA_EP_MILDEW_PROOF
+            bool "EP 8: Mildew Proof Switch"
+            default y
+
+        config TAIXIA_EP_FROST_WASH
+            bool "EP 9: Frost Wash Switch"
+            default y
+
+        config TAIXIA_EP_BEEPER
+            bool "EP 10: Beeper (Buzzer) Switch"
+            default y
+    endmenu
+
+endmenu

@@ -1,0 +1,78 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+
+#include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "sync_policy.h"
+#include "taixia_codec.h"
+
+namespace taixia {
+
+using StateCallback = std::function<void(const AirConditionerState &)>;
+
+// Dedicated FreeRTOS UART task driving Hitachi TaiSEIA 9600bps communication.
+// Serialises all outbound writes through a command queue so concurrent Matter
+// requests never collide on the bus.
+class TaiXiaUart {
+ public:
+  esp_err_t start(StateCallback on_state);
+
+  // Thread-safe outbound commands (non-blocking enqueue).
+  bool set_power_and_mode(bool power, AcMode mode);
+  bool set_target_temp(int16_t temp_c);
+  bool set_fan_speed(FanSpeed speed);
+  bool set_swing_vertical(bool enabled);
+  bool set_swing_horizontal(bool enabled);
+  bool set_eco(bool enabled);
+  bool set_boost(bool enabled);
+  bool set_mildew_proof(bool enabled);
+  bool set_frost_wash(bool enabled);
+  bool set_beeper(bool enabled);
+  bool request_status_poll();
+
+  // Thread-safe snapshot of latest known AC state and age in ms.
+  AirConditionerState get_state(uint32_t *age_ms = nullptr) const;
+
+ private:
+  enum class CmdType : uint8_t {
+    kPollStatus,
+    kPowerOff,
+    kPowerOnAndMode,
+    kSingleWrite,
+    kSwingHorizontal,
+    kBeeper,
+  };
+
+  struct Command {
+    CmdType type = CmdType::kPollStatus;
+    uint8_t service_id = 0;
+    uint16_t value = 0;
+  };
+
+  static void task_entry(void *arg);
+  void task_loop();
+
+  bool enqueue(const Command &cmd);
+  bool send_write_and_wait_ack(const ShortFrame &frame);
+  void send_read_status();
+  void wait_for_status_response();
+
+  // Moves all buffered UART bytes into the accumulator and dispatches complete
+  // frames. Returns true if a 6-byte frame (command ACK) was among them.
+  bool pump_rx();
+  void handle_status_frame(const std::vector<uint8_t> &frame, uint32_t ts);
+
+  QueueHandle_t cmd_queue_ = nullptr;
+  mutable SemaphoreHandle_t state_mutex_ = nullptr;
+  StateCallback on_state_;
+  AirConditionerState state_{};
+  uint32_t last_rx_state_ms_ = 0;
+  FrameAccumulator accumulator_;
+  StatusPollGate poll_gate_{400};  // ~120ms for a 115-byte frame at 9600bps + AC latency
+};
+
+}  // namespace taixia

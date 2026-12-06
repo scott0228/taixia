@@ -1,0 +1,314 @@
+#include "http_ota.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "sdkconfig.h"
+#include "taixia_uart.h"
+
+namespace taixia {
+
+namespace {
+
+constexpr const char *kTag = "taixia.ota";
+constexpr size_t kOtaChunkSize = 4096;
+
+httpd_handle_t g_server = nullptr;
+const TaiXiaUart *g_uart = nullptr;
+esp_timer_handle_t g_confirm_timer = nullptr;
+esp_timer_handle_t g_reboot_timer = nullptr;
+
+const char *mode_to_str(AcMode mode) {
+  switch (mode) {
+    case AcMode::kCool:
+      return "cool";
+    case AcMode::kDry:
+      return "dry";
+    case AcMode::kFanOnly:
+      return "fan_only";
+    case AcMode::kAuto:
+      return "auto";
+    case AcMode::kHeat:
+      return "heat";
+  }
+  return "unknown";
+}
+
+bool constant_time_eq(const char *a, size_t a_len, const char *b, size_t b_len) {
+  if (a_len != b_len) {
+    return false;
+  }
+  uint8_t diff = 0;
+  for (size_t i = 0; i < a_len; ++i) {
+    diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+  }
+  return diff == 0;
+}
+
+void reboot_timer_cb(void *) {
+  ESP_LOGI(kTag, "Rebooting into new OTA partition...");
+  esp_restart();
+}
+
+void confirm_timer_cb(void *) {
+  esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+  if (err == ESP_OK) {
+    ESP_LOGI(kTag, "OTA firmware confirmed valid; rollback cancelled.");
+  } else {
+    ESP_LOGW(kTag, "esp_ota_mark_app_valid_cancel_rollback returned: %s", esp_err_to_name(err));
+  }
+}
+
+esp_err_t status_get_handler(httpd_req_t *req) {
+  const esp_app_desc_t *desc = esp_app_get_description();
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+  if (running) {
+    esp_ota_get_state_partition(running, &ota_state);
+  }
+
+  wifi_ap_record_t ap_info{};
+  int rssi = 0;
+  if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+    rssi = ap_info.rssi;
+  }
+
+  AirConditionerState st{};
+  uint32_t age_ms = 0;
+  if (g_uart) {
+    st = g_uart->get_state(&age_ms);
+  }
+
+  char resp[640];
+  const int n = std::snprintf(
+      resp, sizeof(resp),
+      "{\"version\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
+      "\"partition\":\"%s\",\"pending_verify\":%s,"
+      "\"free_heap\":%lu,\"min_free_heap\":%lu,\"wifi_rssi\":%d,"
+      "\"ac\":{\"valid\":%s,\"age_ms\":%lu,\"power\":%s,\"mode\":\"%s\","
+      "\"target_temp\":%d,\"indoor_temp\":%d,\"indoor_humidity\":%u,\"outdoor_temp\":%d,"
+      "\"swing_v\":%s,\"swing_h\":%s,\"eco\":%s,\"boost\":%s,"
+      "\"mildew\":%s,\"frost_wash\":%s,\"beeper\":%s}}\n",
+      desc ? desc->version : "unknown",
+      desc ? desc->date : "",
+      desc ? desc->time : "",
+      running ? running->label : "unknown",
+      (ota_state == ESP_OTA_IMG_PENDING_VERIFY) ? "true" : "false",
+      static_cast<unsigned long>(esp_get_free_heap_size()),
+      static_cast<unsigned long>(esp_get_minimum_free_heap_size()),
+      rssi,
+      st.valid ? "true" : "false",
+      static_cast<unsigned long>(age_ms),
+      st.power ? "true" : "false",
+      mode_to_str(st.mode),
+      static_cast<int>(st.target_temp_c),
+      static_cast<int>(st.indoor_temp_c),
+      static_cast<unsigned>(st.indoor_humidity),
+      static_cast<int>(st.outdoor_temp_c),
+      st.swing_vertical ? "true" : "false",
+      st.swing_horizontal ? "true" : "false",
+      st.eco ? "true" : "false",
+      st.boost ? "true" : "false",
+      st.mildew_proof ? "true" : "false",
+      st.frost_wash ? "true" : "false",
+      st.beeper ? "true" : "false");
+
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, resp, n);
+}
+
+esp_err_t ota_post_handler(httpd_req_t *req) {
+  const char *expected = CONFIG_TAIXIA_OTA_TOKEN;
+  const size_t expected_len = std::strlen(expected);
+  if (expected_len == 0) {
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA token not configured");
+    return ESP_FAIL;
+  }
+
+  const size_t hdr_len = httpd_req_get_hdr_value_len(req, "X-OTA-Token");
+  if (hdr_len == 0 || hdr_len > 128) {
+    httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Missing or invalid X-OTA-Token");
+    return ESP_FAIL;
+  }
+
+  char token_buf[130] = {};
+  if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", token_buf, sizeof(token_buf)) != ESP_OK ||
+      !constant_time_eq(token_buf, hdr_len, expected, expected_len)) {
+    httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
+    return ESP_FAIL;
+  }
+
+  if (req->content_len <= 0) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty firmware body");
+    return ESP_FAIL;
+  }
+
+  const esp_partition_t *update_part = esp_ota_get_next_update_partition(nullptr);
+  if (!update_part) {
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No target OTA partition");
+    return ESP_FAIL;
+  }
+
+  if (static_cast<size_t>(req->content_len) > update_part->size) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Firmware exceeds OTA partition size");
+    return ESP_FAIL;
+  }
+
+  uint8_t *buf = static_cast<uint8_t *>(std::malloc(kOtaChunkSize));
+  if (!buf) {
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    return ESP_FAIL;
+  }
+
+  esp_ota_handle_t ota_handle = 0;
+  esp_err_t err = esp_ota_begin(update_part, OTA_WITH_SEQUENTIAL_WRITES, &ota_handle);
+  if (err != ESP_OK) {
+    std::free(buf);
+    ESP_LOGE(kTag, "esp_ota_begin failed: %s", esp_err_to_name(err));
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "esp_ota_begin failed");
+    return ESP_FAIL;
+  }
+
+  ESP_LOGI(kTag, "Starting HTTP OTA (%d bytes) -> partition %s",
+           req->content_len, update_part->label);
+
+  int remaining = req->content_len;
+  while (remaining > 0) {
+    const size_t to_read = (static_cast<size_t>(remaining) < kOtaChunkSize)
+                               ? static_cast<size_t>(remaining)
+                               : kOtaChunkSize;
+    const int received = httpd_req_recv(req, reinterpret_cast<char *>(buf), to_read);
+    if (received == HTTPD_SOCK_ERR_TIMEOUT) {
+      continue;
+    }
+    if (received <= 0) {
+      ESP_LOGE(kTag, "HTTP OTA receive failed (ret=%d, remaining=%d)", received, remaining);
+      esp_ota_abort(ota_handle);
+      std::free(buf);
+      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Receive error");
+      return ESP_FAIL;
+    }
+
+    err = esp_ota_write(ota_handle, buf, static_cast<size_t>(received));
+    if (err != ESP_OK) {
+      ESP_LOGE(kTag, "esp_ota_write failed: %s", esp_err_to_name(err));
+      esp_ota_abort(ota_handle);
+      std::free(buf);
+      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Flash write error");
+      return ESP_FAIL;
+    }
+    remaining -= received;
+  }
+
+  std::free(buf);
+
+  err = esp_ota_end(ota_handle);
+  if (err != ESP_OK) {
+    ESP_LOGE(kTag, "esp_ota_end failed: %s", esp_err_to_name(err));
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Firmware image verification failed");
+    return ESP_FAIL;
+  }
+
+  err = esp_ota_set_boot_partition(update_part);
+  if (err != ESP_OK) {
+    ESP_LOGE(kTag, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to switch boot partition");
+    return ESP_FAIL;
+  }
+
+  char resp[128];
+  const int n = std::snprintf(resp, sizeof(resp),
+                              "{\"status\":\"ok\",\"next_partition\":\"%s\",\"rebooting\":true}\n",
+                              update_part->label);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, resp, n);
+
+  if (!g_reboot_timer) {
+    esp_timer_create_args_t args{};
+    args.callback = reboot_timer_cb;
+    args.name = "ota_reboot";
+    esp_timer_create(&args, &g_reboot_timer);
+  }
+  if (g_reboot_timer) {
+    esp_timer_start_once(g_reboot_timer, 1000 * 1000ULL);
+  }
+  return ESP_OK;
+}
+
+}  // namespace
+
+esp_err_t start_http_ota_server(const TaiXiaUart *uart) {
+  if (g_server) {
+    return ESP_OK;
+  }
+  g_uart = uart;
+
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.server_port = CONFIG_TAIXIA_OTA_HTTP_PORT;
+  cfg.max_uri_handlers = 4;
+  cfg.max_open_sockets = 2;
+  cfg.stack_size = 6144;
+  cfg.recv_wait_timeout = 15;
+  cfg.send_wait_timeout = 15;
+
+  esp_err_t err = httpd_start(&g_server, &cfg);
+  if (err != ESP_OK) {
+    ESP_LOGE(kTag, "httpd_start failed: %s", esp_err_to_name(err));
+    return err;
+  }
+
+  const httpd_uri_t status_uri = {
+      .uri = "/status",
+      .method = HTTP_GET,
+      .handler = status_get_handler,
+      .user_ctx = nullptr,
+  };
+  const httpd_uri_t ota_uri = {
+      .uri = "/ota",
+      .method = HTTP_POST,
+      .handler = ota_post_handler,
+      .user_ctx = nullptr,
+  };
+
+  httpd_register_uri_handler(g_server, &status_uri);
+  httpd_register_uri_handler(g_server, &ota_uri);
+
+  ESP_LOGI(kTag, "HTTP OTA server started on port %d (/status, /ota)", CONFIG_TAIXIA_OTA_HTTP_PORT);
+  return ESP_OK;
+}
+
+void schedule_ota_rollback_confirm() {
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  if (!running) {
+    return;
+  }
+  esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+  if (esp_ota_get_state_partition(running, &state) != ESP_OK ||
+      state != ESP_OTA_IMG_PENDING_VERIFY) {
+    return;
+  }
+
+  ESP_LOGI(kTag, "New OTA image pending verify; will confirm after %d s",
+           CONFIG_TAIXIA_OTA_CONFIRM_DELAY_SEC);
+  if (!g_confirm_timer) {
+    esp_timer_create_args_t args{};
+    args.callback = confirm_timer_cb;
+    args.name = "ota_confirm";
+    if (esp_timer_create(&args, &g_confirm_timer) != ESP_OK) {
+      return;
+    }
+  }
+  esp_timer_start_once(g_confirm_timer,
+                       static_cast<uint64_t>(CONFIG_TAIXIA_OTA_CONFIRM_DELAY_SEC) * 1000000ULL);
+}
+
+}  // namespace taixia
