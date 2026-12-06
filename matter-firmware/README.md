@@ -29,7 +29,8 @@
 | **EP 9** | On/Off Plug-in Unit (`0x010A`) | 凍結洗淨 | `0x39` |
 | **EP 10** | On/Off Plug-in Unit (`0x010A`) | 蜂鳴器（已內建日立反相邏輯 `0=開, 1=靜音`） | `0x1E` |
 
-> 可透過 `idf.py menuconfig` → **TaiXia Matter Air Conditioner Configuration** 自由開關 EP 2 ~ EP 10、修改 UART 腳位、調整 Wi-Fi 功率與設定自訂 `X-OTA-Token`。
+> 可透過 `idf.py menuconfig` → **TaiXia Matter Air Conditioner Configuration** 自由開關 EP 2 ~ EP 10、修改 UART 腳位、調整 Wi-Fi 功率與設定自訂 `X-OTA-Token`。EP 2 ~ EP 10 皆附帶 Matter `FixedLabel` 名稱標籤，方便 Home Assistant 等控制器自動辨識。
+> ⚠️ **注意**：配對完成後若修改 Kconfig 增減中間 Endpoint 再透過 OTA 升級，後續 Endpoint ID 會順移，可能導致既有房間歸屬與自動化錯位；變更 Endpoint 清單後建議移除配件並重新配對。
 
 ---
 

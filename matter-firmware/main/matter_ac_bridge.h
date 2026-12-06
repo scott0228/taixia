@@ -41,9 +41,11 @@ class MatterAcBridge {
   void mark_matter_write();
   void update_u8(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, uint8_t value);
   void update_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, int16_t value);
-  void update_nullable_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, int16_t value);
+  void update_nullable_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id,
+                           nullable<int16_t> value);
   void update_bool(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, bool value);
 
+  void attach_fixed_label(esp_matter::endpoint_t *ep, const char *name);
   uint16_t create_switch_endpoint(esp_matter::node_t *node, const char *name, bool initial_on);
 
   TaiXiaUart *uart_ = nullptr;
@@ -64,6 +66,8 @@ class MatterAcBridge {
   AirConditionerState last_synced_{};
   // Settle window after a Matter-originated write before AC status is pushed back.
   MatterSyncPolicy sync_policy_{1500};
+  // Deduplicates EnsureDeadband() cascading a setpoint write onto its paired setpoint.
+  SetpointDeduplicator setpoint_dedup_{100};
   bool deferred_sync_armed_ = false;
   AcMode last_active_mode_ = AcMode::kCool;
 };

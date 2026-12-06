@@ -167,7 +167,7 @@ bool TaiXiaUart::send_write_and_wait_ack(const ShortFrame &frame) {
   // meantime is still parsed instead of being discarded as a bad ACK.
   const uint32_t start = now_ms();
   while (now_ms() - start < static_cast<uint32_t>(CONFIG_TAIXIA_CMD_TIMEOUT_MS)) {
-    if (pump_rx()) {
+    if (pump_rx(frame[2], true)) {
       return true;
     }
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -178,6 +178,8 @@ bool TaiXiaUart::send_write_and_wait_ack(const ShortFrame &frame) {
 }
 
 void TaiXiaUart::send_read_status() {
+  // Avoid overlapping two full-status requests on the half-duplex UART bus.
+  wait_for_status_response();
   const uart_port_t port = configured_port();
   const ShortFrame req = build_read_status_frame();
   uart_write_bytes(port, reinterpret_cast<const char *>(req.data()), req.size());
@@ -192,7 +194,7 @@ void TaiXiaUart::wait_for_status_response() {
   }
 }
 
-bool TaiXiaUart::pump_rx() {
+bool TaiXiaUart::pump_rx(uint8_t expected_ack_cmd, bool match_ack) {
   const uart_port_t port = configured_port();
   uint8_t buf[64];
   const uint32_t ts = now_ms();
@@ -212,8 +214,11 @@ bool TaiXiaUart::pump_rx() {
   while (accumulator_.pop_frame(frame, ts)) {
     if (frame.size() > kMinFrameLength) {
       handle_status_frame(frame, ts);
-    } else {
+    } else if (match_ack && is_ack_frame_for(frame.data(), frame.size(), expected_ack_cmd)) {
       saw_ack = true;
+    } else {
+      ESP_LOGD(kTag, "Ignoring 6-byte frame: %02X %02X %02X %02X %02X %02X",
+               frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
     }
   }
   return saw_ack;

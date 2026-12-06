@@ -1,8 +1,10 @@
 #include "http_ota.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <new>
 
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -21,10 +23,14 @@ namespace {
 
 constexpr const char *kTag = "taixia.ota";
 constexpr size_t kOtaChunkSize = 4096;
+constexpr int kMaxConsecutiveRecvTimeouts = 3;
+constexpr const char *kDefaultOtaToken = "taixia-ota-change-me";
 
+std::mutex g_ota_mutex;
 httpd_handle_t g_server = nullptr;
 const TaiXiaUart *g_uart = nullptr;
 esp_timer_handle_t g_confirm_timer = nullptr;
+bool g_confirm_scheduled = false;
 esp_timer_handle_t g_reboot_timer = nullptr;
 
 const char *mode_to_str(AcMode mode) {
@@ -122,8 +128,13 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       st.frost_wash ? "true" : "false",
       st.beeper ? "true" : "false");
 
+  if (n < 0) {
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to format status");
+    return ESP_FAIL;
+  }
+
   httpd_resp_set_type(req, "application/json");
-  return httpd_resp_send(req, resp, n);
+  return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
 }
 
 esp_err_t ota_post_handler(httpd_req_t *req) {
@@ -163,7 +174,7 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
     return ESP_FAIL;
   }
 
-  uint8_t *buf = static_cast<uint8_t *>(std::malloc(kOtaChunkSize));
+  std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[kOtaChunkSize]);
   if (!buf) {
     httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
     return ESP_FAIL;
@@ -172,7 +183,6 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
   esp_ota_handle_t ota_handle = 0;
   esp_err_t err = esp_ota_begin(update_part, OTA_WITH_SEQUENTIAL_WRITES, &ota_handle);
   if (err != ESP_OK) {
-    std::free(buf);
     ESP_LOGE(kTag, "esp_ota_begin failed: %s", esp_err_to_name(err));
     httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "esp_ota_begin failed");
     return ESP_FAIL;
@@ -182,34 +192,41 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
            req->content_len, update_part->label);
 
   int remaining = req->content_len;
+  int consecutive_timeouts = 0;
   while (remaining > 0) {
     const size_t to_read = (static_cast<size_t>(remaining) < kOtaChunkSize)
                                ? static_cast<size_t>(remaining)
                                : kOtaChunkSize;
-    const int received = httpd_req_recv(req, reinterpret_cast<char *>(buf), to_read);
+    const int received = httpd_req_recv(req, reinterpret_cast<char *>(buf.get()), to_read);
     if (received == HTTPD_SOCK_ERR_TIMEOUT) {
+      if (++consecutive_timeouts >= kMaxConsecutiveRecvTimeouts) {
+        ESP_LOGE(kTag, "HTTP OTA receive timed out (%d consecutive timeouts, remaining=%d)",
+                 consecutive_timeouts, remaining);
+        esp_ota_abort(ota_handle);
+        httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "Receive timeout");
+        return ESP_FAIL;
+      }
       continue;
     }
     if (received <= 0) {
       ESP_LOGE(kTag, "HTTP OTA receive failed (ret=%d, remaining=%d)", received, remaining);
       esp_ota_abort(ota_handle);
-      std::free(buf);
       httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Receive error");
       return ESP_FAIL;
     }
 
-    err = esp_ota_write(ota_handle, buf, static_cast<size_t>(received));
+    consecutive_timeouts = 0;
+    err = esp_ota_write(ota_handle, buf.get(), static_cast<size_t>(received));
     if (err != ESP_OK) {
       ESP_LOGE(kTag, "esp_ota_write failed: %s", esp_err_to_name(err));
       esp_ota_abort(ota_handle);
-      std::free(buf);
       httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Flash write error");
       return ESP_FAIL;
     }
     remaining -= received;
   }
 
-  std::free(buf);
+  buf.reset();
 
   err = esp_ota_end(ota_handle);
   if (err != ESP_OK) {
@@ -230,7 +247,11 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
                               "{\"status\":\"ok\",\"next_partition\":\"%s\",\"rebooting\":true}\n",
                               update_part->label);
   httpd_resp_set_type(req, "application/json");
-  httpd_resp_send(req, resp, n);
+  if (n > 0) {
+    httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+  } else {
+    httpd_resp_send(req, "{\"status\":\"ok\",\"rebooting\":true}\n", HTTPD_RESP_USE_STRLEN);
+  }
 
   if (!g_reboot_timer) {
     esp_timer_create_args_t args{};
@@ -247,10 +268,15 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
 }  // namespace
 
 esp_err_t start_http_ota_server(const TaiXiaUart *uart) {
+  std::lock_guard<std::mutex> lock(g_ota_mutex);
   if (g_server) {
     return ESP_OK;
   }
   g_uart = uart;
+
+  if (std::strcmp(CONFIG_TAIXIA_OTA_TOKEN, kDefaultOtaToken) == 0) {
+    ESP_LOGW(kTag, "Using default X-OTA-Token; change CONFIG_TAIXIA_OTA_TOKEN via menuconfig");
+  }
 
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
   cfg.server_port = CONFIG_TAIXIA_OTA_HTTP_PORT;
@@ -287,6 +313,10 @@ esp_err_t start_http_ota_server(const TaiXiaUart *uart) {
 }
 
 void schedule_ota_rollback_confirm() {
+  std::lock_guard<std::mutex> lock(g_ota_mutex);
+  if (g_confirm_scheduled) {
+    return;
+  }
   const esp_partition_t *running = esp_ota_get_running_partition();
   if (!running) {
     return;
@@ -307,8 +337,11 @@ void schedule_ota_rollback_confirm() {
       return;
     }
   }
-  esp_timer_start_once(g_confirm_timer,
-                       static_cast<uint64_t>(CONFIG_TAIXIA_OTA_CONFIRM_DELAY_SEC) * 1000000ULL);
+  if (esp_timer_start_once(
+          g_confirm_timer,
+          static_cast<uint64_t>(CONFIG_TAIXIA_OTA_CONFIRM_DELAY_SEC) * 1000000ULL) == ESP_OK) {
+    g_confirm_scheduled = true;
+  }
 }
 
 }  // namespace taixia

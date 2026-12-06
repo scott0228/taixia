@@ -56,16 +56,28 @@ bool verify_frame(const uint8_t *frame, size_t len) {
   return calc_checksum(frame, len - 1) == frame[len - 1];
 }
 
+bool is_ack_frame_for(const uint8_t *frame, size_t len, uint8_t expected_cmd) {
+  if (len != kMinFrameLength || !verify_frame(frame, len)) {
+    return false;
+  }
+  return frame[1] == kSaIdClimate && (frame[2] & 0x7F) == (expected_cmd & 0x7F);
+}
+
 bool parse_status_frame(const uint8_t *frame, size_t len, AirConditionerState &state) {
   if (!verify_frame(frame, len) || len <= kMinFrameLength) {
     return false;
   }
+  // Full status frame from climate unit: [len, SA_ID=0x01, 0x08, (svc, hi, lo)*N, xor]
+  if (frame[1] != kSaIdClimate || frame[2] != kServiceReadStatus || ((len - 4) % 3) != 0) {
+    return false;
+  }
+
+  AirConditionerState next = state;
 
   // Full status frame: reset transient preset flags before applying reported tuples
-  // so turning off ECO/BOOST/COMFORT on the unit does not leave stale state.
-  state.eco = false;
-  state.boost = false;
-  state.comfort = false;
+  // so turning off ECO/BOOST on the unit does not leave stale state.
+  next.eco = false;
+  next.boost = false;
 
   bool has_swing_v_flag = false;
   bool swing_v_flag = false;
@@ -90,133 +102,148 @@ bool parse_status_frame(const uint8_t *frame, size_t len, AirConditionerState &s
       continue;
     }
 
-    parsed_any = true;
     const uint16_t uval = read_u16(&frame[i + 1]);
     const int16_t ival = read_i16(&frame[i + 1]);
 
     switch (svc) {
       case kSvcPower:
-        state.power = (uval == 1);
+        next.power = (uval == 1);
+        parsed_any = true;
         break;
       case kSvcMode:
         switch (lo) {
           case 0:
-            state.mode = AcMode::kCool;
+            next.mode = AcMode::kCool;
             break;
           case 1:
-            state.mode = AcMode::kDry;
+            next.mode = AcMode::kDry;
             break;
           case 2:
-            state.mode = AcMode::kFanOnly;
+            next.mode = AcMode::kFanOnly;
             break;
           case 4:
-            state.mode = AcMode::kHeat;
+            next.mode = AcMode::kHeat;
             break;
           case 3:
           default:
-            state.mode = AcMode::kAuto;
+            next.mode = AcMode::kAuto;
             break;
         }
+        parsed_any = true;
         break;
       case kSvcFanSpeed:
         switch (lo) {
           case 1:
-            state.fan_speed = FanSpeed::kQuiet;
+            next.fan_speed = FanSpeed::kQuiet;
             break;
           case 2:
-            state.fan_speed = FanSpeed::kLow;
+            next.fan_speed = FanSpeed::kLow;
             break;
           case 3:
-            state.fan_speed = FanSpeed::kMedium;
+            next.fan_speed = FanSpeed::kMedium;
             break;
           case 4:
-            state.fan_speed = FanSpeed::kHigh;
+            next.fan_speed = FanSpeed::kHigh;
             break;
           case 5:
-            state.fan_speed = FanSpeed::kFocus;
+            next.fan_speed = FanSpeed::kFocus;
             break;
           case 6:
-            state.fan_speed = FanSpeed::kDiffuse;
+            next.fan_speed = FanSpeed::kDiffuse;
             break;
           case 0:
           default:
-            state.fan_speed = FanSpeed::kAuto;
+            next.fan_speed = FanSpeed::kAuto;
             break;
         }
+        parsed_any = true;
         break;
       case kSvcTargetTemp:
-        state.target_temp_c = ival;
+        next.target_temp_c = ival;
+        parsed_any = true;
         break;
       case kSvcIndoorTemp:
-        state.indoor_temp_c = ival;
-        state.has_indoor_temp = true;
+        next.indoor_temp_c = ival;
+        next.has_indoor_temp = true;
+        parsed_any = true;
         break;
       case kSvcIndoorHumidity:
-        state.indoor_humidity = uval;
-        state.has_indoor_humidity = true;
+        next.indoor_humidity = uval;
+        next.has_indoor_humidity = true;
+        parsed_any = true;
         break;
       case kSvcOutdoorTemp:
-        state.outdoor_temp_c = ival;
-        state.has_outdoor_temp = true;
+        next.outdoor_temp_c = ival;
+        next.has_outdoor_temp = true;
+        parsed_any = true;
         break;
       case kSvcSwingVertical:
         has_swing_v_flag = true;
         swing_v_flag = (uval >= 1);
+        parsed_any = true;
         break;
       case kSvcSwingVerticalLevel:
         has_swing_v_level = true;
         swing_v_level = lo;
+        parsed_any = true;
         break;
       case kSvcSwingHorizontal:
         has_swing_h_flag = true;
         swing_h_flag = (uval >= 1);
+        parsed_any = true;
         break;
       case kSvcSwingHorizontalLevel:
         has_swing_h_level = true;
         swing_h_level = lo;
+        parsed_any = true;
         break;
       case kSvcEco:
-        state.eco = (uval == 1);
+        next.eco = (uval == 1);
+        parsed_any = true;
         break;
       case kSvcBoost:
-        state.boost = (uval == 1);
-        break;
-      case kSvcComfort:
-        state.comfort = (uval == 1);
+        next.boost = (uval == 1);
+        parsed_any = true;
         break;
       case kSvcMildewProof:
-        state.mildew_proof = (uval == 1);
+        next.mildew_proof = (uval == 1);
+        parsed_any = true;
         break;
       case kSvcFrostWash:
-        state.frost_wash = (uval == 1);
+        next.frost_wash = (uval == 1);
+        parsed_any = true;
         break;
       case kSvcBeeper:
         // Inverted: 0 = enabled, 1 = muted
-        state.beeper = (lo == 0);
+        next.beeper = (lo == 0);
+        parsed_any = true;
         break;
       default:
         break;
     }
   }
 
+  if (!parsed_any) {
+    return false;
+  }
+
   // Prefer level indicator when present (0 = swinging, >0 = stationary);
   // fall back to boolean flag otherwise.
   if (has_swing_v_level) {
-    state.swing_vertical = (swing_v_level == 0);
+    next.swing_vertical = (swing_v_level == 0);
   } else if (has_swing_v_flag) {
-    state.swing_vertical = swing_v_flag;
+    next.swing_vertical = swing_v_flag;
   }
 
   if (has_swing_h_level) {
-    state.swing_horizontal = (swing_h_level == 0);
+    next.swing_horizontal = (swing_h_level == 0);
   } else if (has_swing_h_flag) {
-    state.swing_horizontal = swing_h_flag;
+    next.swing_horizontal = swing_h_flag;
   }
 
-  if (parsed_any) {
-    state.valid = true;
-  }
-  return parsed_any;
+  next.valid = true;
+  state = next;
+  return true;
 }
 
 void FrameAccumulator::push_byte(uint8_t byte, uint32_t now_ms) {

@@ -31,7 +31,9 @@ class MatterSyncPolicy {
   void on_matter_write(uint32_t now_ms);
 
   // 0 = apply now; otherwise milliseconds until the settle window ends.
-  uint32_t defer_ms(uint32_t now_ms) const;
+  // Clears the armed state once elapsed so 32-bit ms wraparound (~49.7 days)
+  // never spuriously re-triggers deferral.
+  uint32_t defer_ms(uint32_t now_ms);
 
   // Returns true once after each Matter write, then false.
   bool take_force_full();
@@ -43,6 +45,24 @@ class MatterSyncPolicy {
   uint32_t last_write_ms_ = 0;
 };
 
+// Suppresses duplicate target-temperature UART writes caused by Thermostat
+// EnsureDeadband() cascading OccupiedCoolingSetpoint <-> OccupiedHeatingSetpoint
+// to the same temperature within the same write cycle.
+class SetpointDeduplicator {
+ public:
+  explicit SetpointDeduplicator(uint32_t window_ms) : window_ms_(window_ms) {}
+
+  // Returns true if `temp_c` should be sent to the AC, false if it duplicates
+  // a write within `window_ms`.
+  bool should_send(int16_t temp_c, uint32_t now_ms);
+
+ private:
+  uint32_t window_ms_;
+  bool has_last_ = false;
+  int16_t last_temp_c_ = 0;
+  uint32_t last_ms_ = 0;
+};
+
 // Blocks UART writes while a full-status response is still arriving, so a
 // command's 6-byte ACK is never confused with the tail of a status frame and
 // the AC is not sent a command while it is transmitting.
@@ -52,7 +72,7 @@ class StatusPollGate {
 
   void on_status_requested(uint32_t now_ms);
   void on_status_frame_received();
-  bool write_allowed(uint32_t now_ms) const;
+  bool write_allowed(uint32_t now_ms);
 
  private:
   uint32_t window_ms_;

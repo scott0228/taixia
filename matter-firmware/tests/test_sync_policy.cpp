@@ -40,6 +40,24 @@ void test_matter_sync_policy_survives_timer_wraparound() {
   MatterSyncPolicy policy(1500);
   policy.on_matter_write(0xFFFFFF00u);
   assert(policy.defer_ms(0x00000100u) == 1500 - 0x200);
+  // Once expired, armed state clears so a full 49.7-day wrap back near last_write_ms_
+  // does not spuriously defer again.
+  assert(policy.defer_ms(0x00000600u) == 0);
+  assert(policy.defer_ms(0xFFFFFF10u) == 0);
+}
+
+void test_setpoint_deduplicator() {
+  SetpointDeduplicator dedup(100);
+  assert(dedup.should_send(24, 1000));
+  assert(!dedup.should_send(24, 1000));  // same ms cascade from EnsureDeadband
+  assert(!dedup.should_send(24, 1050));  // still within 100ms window
+  assert(dedup.should_send(25, 1050));   // different temperature passes immediately
+  assert(!dedup.should_send(25, 1149));
+  assert(dedup.should_send(25, 1150));   // window elapsed
+  // Wraparound check
+  assert(dedup.should_send(26, 0xFFFFFFE0u));
+  assert(!dedup.should_send(26, 0x00000010u));
+  assert(dedup.should_send(26, 0x00000050u));
 }
 
 void test_status_poll_gate() {
@@ -49,7 +67,9 @@ void test_status_poll_gate() {
   gate.on_status_requested(1000);
   assert(!gate.write_allowed(1000));
   assert(!gate.write_allowed(1399));
-  assert(gate.write_allowed(1400));  // response window elapsed
+  assert(gate.write_allowed(1400));  // response window elapsed and cleared
+  // After expiry clears pending_, wrapping back near 1000 must stay allowed.
+  assert(gate.write_allowed(1050));
 
   gate.on_status_requested(2000);
   assert(!gate.write_allowed(2100));
@@ -63,6 +83,7 @@ int main() {
   test_percent_setting_action();
   test_matter_sync_policy_defers_then_forces_full_sync();
   test_matter_sync_policy_survives_timer_wraparound();
+  test_setpoint_deduplicator();
   test_status_poll_gate();
   std::printf("All sync_policy unit tests PASSED.\n");
   return 0;

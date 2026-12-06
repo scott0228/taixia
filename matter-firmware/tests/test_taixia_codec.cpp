@@ -55,6 +55,19 @@ void test_short_frames() {
   auto beep_off = build_beeper_frame(false);
   assert(beep_off[4] == 0x01);
   assert(verify_frame(beep_off.data(), beep_off.size()));
+
+  // ACK matching: accepts same SA_ID & service (with or without write bit)
+  assert(is_ack_frame_for(temp_26.data(), temp_26.size(), kWriteBit | kSvcTargetTemp));
+  ShortFrame cleared_write_bit_ack = {0x06, kSaIdClimate, kSvcTargetTemp, 0x00, 26, 0x00};
+  cleared_write_bit_ack[5] = calc_checksum(cleared_write_bit_ack.data(), 5);
+  assert(is_ack_frame_for(cleared_write_bit_ack.data(), cleared_write_bit_ack.size(),
+                          kWriteBit | kSvcTargetTemp));
+  // Reject wrong service ID, wrong SA_ID, or corrupted checksum
+  assert(!is_ack_frame_for(pwr_on.data(), pwr_on.size(), kWriteBit | kSvcTargetTemp));
+  assert(!is_ack_frame_for(read_req.data(), read_req.size(), kServiceReadStatus));
+  auto bad_ack = temp_26;
+  bad_ack[5] ^= 0xFF;
+  assert(!is_ack_frame_for(bad_ack.data(), bad_ack.size(), kWriteBit | kSvcTargetTemp));
 }
 
 void test_parse_full_status_and_reset() {
@@ -119,6 +132,38 @@ void test_parse_full_status_and_reset() {
   assert(st.beeper == true);
 }
 
+void test_parse_rejects_invalid_and_unknown_only_frames() {
+  AirConditionerState st{};
+  st.valid = true;
+  st.eco = true;
+  st.boost = true;
+
+  // Wrong SA_ID
+  auto bad_sa = make_status_frame({{kSvcPower, 0x00, 0x00}});
+  bad_sa[1] = 0x04;
+  bad_sa.back() = calc_checksum(bad_sa.data(), bad_sa.size() - 1);
+  assert(!parse_status_frame(bad_sa.data(), bad_sa.size(), st));
+  assert(st.eco && st.boost);
+
+  // Wrong command byte (not kServiceReadStatus)
+  auto bad_cmd = make_status_frame({{kSvcPower, 0x00, 0x00}});
+  bad_cmd[2] = 0x07;
+  bad_cmd.back() = calc_checksum(bad_cmd.data(), bad_cmd.size() - 1);
+  assert(!parse_status_frame(bad_cmd.data(), bad_cmd.size(), st));
+  assert(st.eco && st.boost);
+
+  // Unaligned payload length (len - 4 not divisible by 3)
+  std::vector<uint8_t> unaligned = {8, kSaIdClimate, kServiceReadStatus, 0x00, 0x00, 0x01, 0x00, 0};
+  unaligned.back() = calc_checksum(unaligned.data(), unaligned.size() - 1);
+  assert(!parse_status_frame(unaligned.data(), unaligned.size(), st));
+  assert(st.eco && st.boost);
+
+  // Unknown-only services must not clear eco/boost or report parsed_any=true
+  auto unknown_only = make_status_frame({{0x7E, 0x00, 0x01}, {0x7F, 0x00, 0x02}});
+  assert(!parse_status_frame(unknown_only.data(), unknown_only.size(), st));
+  assert(st.eco && st.boost);
+}
+
 void test_accumulator_resync_and_stale() {
   FrameAccumulator acc;
   std::vector<uint8_t> out;
@@ -150,6 +195,19 @@ void test_accumulator_resync_and_stale() {
   // Even without extra timeout, once stale > 250ms or CRC fails, resync recovers `valid`
   assert(acc.pop_frame(out, 900));
   assert(out == valid);
+
+  // Buffer overflow recovery: pushing kRxBufferMax + 10 noise bytes (0xAA = 170,
+  // plausible frame length) clears on overflow; once stale elapses, resync recovers `valid`.
+  acc.clear();
+  for (size_t i = 0; i < kRxBufferMax + 10; ++i) {
+    acc.push_byte(0xAA, 1000);
+  }
+  for (uint8_t b : valid) {
+    acc.push_byte(b, 1010);
+  }
+  assert(!acc.pop_frame(out, 1020));  // still waiting on plausible 0xAA length
+  assert(acc.pop_frame(out, 1300));   // stale drops the 10 trailing 0xAA bytes
+  assert(out == valid);
 }
 
 }  // namespace
@@ -157,6 +215,7 @@ void test_accumulator_resync_and_stale() {
 int main() {
   test_short_frames();
   test_parse_full_status_and_reset();
+  test_parse_rejects_invalid_and_unknown_only_frames();
   test_accumulator_resync_and_stale();
   std::printf("All taixia_codec unit tests PASSED.\n");
   return 0;

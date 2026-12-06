@@ -24,18 +24,35 @@ void MatterSyncPolicy::on_matter_write(uint32_t now_ms) {
   last_write_ms_ = now_ms;
 }
 
-uint32_t MatterSyncPolicy::defer_ms(uint32_t now_ms) const {
+uint32_t MatterSyncPolicy::defer_ms(uint32_t now_ms) {
   if (!has_write_) {
     return 0;
   }
   const uint32_t elapsed = now_ms - last_write_ms_;  // unsigned: wrap-safe
-  return (elapsed >= settle_ms_) ? 0 : (settle_ms_ - elapsed);
+  if (elapsed >= settle_ms_) {
+    has_write_ = false;
+    return 0;
+  }
+  return settle_ms_ - elapsed;
 }
 
 bool MatterSyncPolicy::take_force_full() {
   const bool force = force_full_;
   force_full_ = false;
   return force;
+}
+
+bool SetpointDeduplicator::should_send(int16_t temp_c, uint32_t now_ms) {
+  if (has_last_) {
+    const uint32_t elapsed = now_ms - last_ms_;
+    if (elapsed < window_ms_ && temp_c == last_temp_c_) {
+      return false;
+    }
+  }
+  has_last_ = true;
+  last_temp_c_ = temp_c;
+  last_ms_ = now_ms;
+  return true;
 }
 
 void StatusPollGate::on_status_requested(uint32_t now_ms) {
@@ -47,8 +64,15 @@ void StatusPollGate::on_status_frame_received() {
   pending_ = false;
 }
 
-bool StatusPollGate::write_allowed(uint32_t now_ms) const {
-  return !pending_ || (now_ms - requested_ms_) >= window_ms_;
+bool StatusPollGate::write_allowed(uint32_t now_ms) {
+  if (!pending_) {
+    return true;
+  }
+  if ((now_ms - requested_ms_) >= window_ms_) {
+    pending_ = false;
+    return true;
+  }
+  return false;
 }
 
 }  // namespace taixia

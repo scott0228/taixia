@@ -21,7 +21,7 @@ class TaiXiaUart {
  public:
   esp_err_t start(StateCallback on_state);
 
-  // Thread-safe outbound commands (non-blocking enqueue).
+  // Thread-safe outbound commands (waits up to 50ms if the command queue is full).
   bool set_power_and_mode(bool power, AcMode mode);
   bool set_target_temp(int16_t temp_c);
   bool set_fan_speed(FanSpeed speed);
@@ -62,8 +62,9 @@ class TaiXiaUart {
   void wait_for_status_response();
 
   // Moves all buffered UART bytes into the accumulator and dispatches complete
-  // frames. Returns true if a 6-byte frame (command ACK) was among them.
-  bool pump_rx();
+  // frames. When `match_ack` is true, returns true if a 6-byte climate ACK
+  // matching `expected_ack_cmd` was among them.
+  bool pump_rx(uint8_t expected_ack_cmd = 0, bool match_ack = false);
   void handle_status_frame(const std::vector<uint8_t> &frame, uint32_t ts);
 
   QueueHandle_t cmd_queue_ = nullptr;

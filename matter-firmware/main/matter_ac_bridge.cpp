@@ -1,13 +1,17 @@
 #include "matter_ac_bridge.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "app/clusters/fan-control-server/FanControlCluster.h"
 #include "app/data-model/Nullable.h"
 #include "esp_log.h"
+#include "esp_matter_providers.h"
 #include "esp_timer.h"
+#include "lib/support/CHIPMem.h"
 #include "platform/CHIPDeviceLayer.h"
+#include "platform/DeviceInfoProvider.h"
 #include "sdkconfig.h"
 #include "taixia_uart.h"
 
@@ -40,8 +44,83 @@ using namespace chip::app::Clusters;
 constexpr const char *kTag = "taixia.matter";
 constexpr int16_t kMinTempC = 16;
 constexpr int16_t kMaxTempC = 32;
+constexpr int16_t kMinIndoorTempC = -10;
+constexpr int16_t kMaxIndoorTempC = 60;
+constexpr int16_t kMinOutdoorTempC = -20;
+constexpr int16_t kMaxOutdoorTempC = 60;
 // Extra slack so the deferred sync runs just after the settle window closes.
 constexpr uint32_t kDeferredSyncSlackMs = 50;
+
+// Lightweight DeviceInfoProvider serving per-endpoint FixedLabel entries
+// (e.g. "Swing Vertical", "ECO", "Buzzer") without pulling in NVS label storage.
+class EndpointLabelProvider final : public chip::DeviceLayer::DeviceInfoProvider {
+ public:
+  void clear() { count_ = 0; }
+
+  void add(chip::EndpointId ep, const char *name) {
+    if (count_ < entries_.size() && name != nullptr) {
+      entries_[count_++] = {ep, name};
+    }
+  }
+
+  FixedLabelIterator *IterateFixedLabel(chip::EndpointId endpoint) override {
+    for (size_t i = 0; i < count_; ++i) {
+      if (entries_[i].endpoint == endpoint) {
+        return chip::Platform::New<SingleLabelIterator>(entries_[i].name);
+      }
+    }
+    return nullptr;
+  }
+
+  UserLabelIterator *IterateUserLabel(chip::EndpointId) override { return nullptr; }
+  SupportedLocalesIterator *IterateSupportedLocales() override { return nullptr; }
+  SupportedCalendarTypesIterator *IterateSupportedCalendarTypes() override { return nullptr; }
+
+ protected:
+  CHIP_ERROR SetUserLabelAt(chip::EndpointId, size_t, const UserLabelType &) override {
+    return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
+  }
+  CHIP_ERROR DeleteUserLabelAt(chip::EndpointId, size_t) override {
+    return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
+  }
+  CHIP_ERROR SetUserLabelLength(chip::EndpointId, size_t) override {
+    return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
+  }
+  CHIP_ERROR GetUserLabelLength(chip::EndpointId, size_t &) override {
+    return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
+  }
+
+ private:
+  struct Entry {
+    chip::EndpointId endpoint = 0;
+    const char *name = nullptr;
+  };
+
+  class SingleLabelIterator final : public FixedLabelIterator {
+   public:
+    explicit SingleLabelIterator(const char *name) : name_(name) {}
+    size_t Count() override { return 1; }
+    bool Next(FixedLabelType &output) override {
+      if (done_) {
+        return false;
+      }
+      done_ = true;
+      output.label = chip::CharSpan::fromCharString("name");
+      output.value = chip::CharSpan::fromCharString(name_);
+      return true;
+    }
+    void Release() override { chip::Platform::Delete(this); }
+
+   private:
+    const char *name_;
+    bool done_ = false;
+  };
+
+  std::array<Entry, 12> entries_{};
+  size_t count_ = 0;
+};
+
+EndpointLabelProvider g_label_provider;
 
 inline uint32_t now_ms() {
   return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
@@ -112,6 +191,16 @@ int16_t clamp_temp_c(int16_t temp_c) {
 
 }  // namespace
 
+void MatterAcBridge::attach_fixed_label(endpoint_t *ep, const char *name) {
+  if (!ep || !name) {
+    return;
+  }
+  cluster::fixed_label::config_t fl_cfg;
+  if (cluster::fixed_label::create(ep, &fl_cfg, CLUSTER_FLAG_SERVER)) {
+    g_label_provider.add(endpoint::get_id(ep), name);
+  }
+}
+
 uint16_t MatterAcBridge::create_switch_endpoint(node_t *node, const char *name, bool initial_on) {
   endpoint::on_off_plug_in_unit::config_t cfg;
   cfg.on_off.on_off = initial_on;
@@ -120,6 +209,7 @@ uint16_t MatterAcBridge::create_switch_endpoint(node_t *node, const char *name, 
     ESP_LOGE(kTag, "Failed to create switch endpoint: %s", name);
     return 0;
   }
+  attach_fixed_label(ep, name);
   const uint16_t id = endpoint::get_id(ep);
   ESP_LOGI(kTag, "Created switch endpoint #%u (%s)", id, name);
   return id;
@@ -130,10 +220,11 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
     return ESP_ERR_INVALID_ARG;
   }
   uart_ = uart;
+  g_label_provider.clear();
 
   // EP 1: Thermostat (0x0301) + Fan Control (0x0202)
   endpoint::thermostat::config_t thermo_cfg;
-  thermo_cfg.thermostat.local_temperature = nullable<int16_t>(2500);
+  thermo_cfg.thermostat.local_temperature = nullable<int16_t>();
   thermo_cfg.thermostat.control_sequence_of_operation =
       static_cast<uint8_t>(Thermostat::ControlSequenceOfOperationEnum::kCoolingAndHeating);
   thermo_cfg.thermostat.system_mode = static_cast<uint8_t>(Thermostat::SystemModeEnum::kOff);
@@ -178,11 +269,12 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
 #if CONFIG_TAIXIA_EP_INDOOR_HUMIDITY
   {
     endpoint::humidity_sensor::config_t hum_cfg;
-    hum_cfg.relative_humidity_measurement.measured_value = nullable<uint16_t>(5000);
+    hum_cfg.relative_humidity_measurement.measured_value = nullable<uint16_t>();
     hum_cfg.relative_humidity_measurement.min_measured_value = nullable<uint16_t>(0);
     hum_cfg.relative_humidity_measurement.max_measured_value = nullable<uint16_t>(10000);
     endpoint_t *ep = endpoint::humidity_sensor::create(node, &hum_cfg, ENDPOINT_FLAG_NONE, this);
     if (ep) {
+      attach_fixed_label(ep, "Indoor Humidity");
       ep_humidity_ = endpoint::get_id(ep);
       ESP_LOGI(kTag, "Created Indoor Humidity endpoint #%u", ep_humidity_);
     }
@@ -192,11 +284,14 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
 #if CONFIG_TAIXIA_EP_OUTDOOR_TEMP
   {
     endpoint::temperature_sensor::config_t temp_cfg;
-    temp_cfg.temperature_measurement.measured_value = nullable<int16_t>(2500);
-    temp_cfg.temperature_measurement.min_measured_value = nullable<int16_t>(-2000);
-    temp_cfg.temperature_measurement.max_measured_value = nullable<int16_t>(6000);
+    temp_cfg.temperature_measurement.measured_value = nullable<int16_t>();
+    temp_cfg.temperature_measurement.min_measured_value =
+        nullable<int16_t>(kMinOutdoorTempC * 100);
+    temp_cfg.temperature_measurement.max_measured_value =
+        nullable<int16_t>(kMaxOutdoorTempC * 100);
     endpoint_t *ep = endpoint::temperature_sensor::create(node, &temp_cfg, ENDPOINT_FLAG_NONE, this);
     if (ep) {
+      attach_fixed_label(ep, "Outdoor Temp");
       ep_outdoor_temp_ = endpoint::get_id(ep);
       ESP_LOGI(kTag, "Created Outdoor Temperature endpoint #%u", ep_outdoor_temp_);
     }
@@ -225,6 +320,12 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
   ep_beeper_ = create_switch_endpoint(node, "Buzzer", true);
 #endif
 
+#if CONFIG_CUSTOM_DEVICE_INFO_PROVIDER
+  esp_matter::set_custom_device_info_provider(&g_label_provider);
+#else
+  chip::DeviceLayer::SetDeviceInfoProvider(&g_label_provider);
+#endif
+
   return ESP_OK;
 }
 
@@ -233,7 +334,7 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
                                               uint32_t cluster_id,
                                               uint32_t attribute_id,
                                               esp_matter_attr_val_t *val) {
-  if (type != PRE_UPDATE || !val || !uart_ || syncing_from_ac_) {
+  if (type != POST_UPDATE || !val || !uart_ || syncing_from_ac_) {
     return ESP_OK;
   }
 
@@ -277,9 +378,11 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
       } else if (attribute_id == Thermostat::Attributes::OccupiedCoolingSetpoint::Id ||
                  attribute_id == Thermostat::Attributes::OccupiedHeatingSetpoint::Id) {
         const int16_t temp_c = clamp_temp_c(static_cast<int16_t>(std::lround(val->val.i16 / 100.0f)));
-        mark_matter_write();
-        ESP_LOGI(kTag, "Matter -> AC: Target temp = %d C", static_cast<int>(temp_c));
-        uart_->set_target_temp(temp_c);
+        if (setpoint_dedup_.should_send(temp_c, now_ms())) {
+          mark_matter_write();
+          ESP_LOGI(kTag, "Matter -> AC: Target temp = %d C", static_cast<int>(temp_c));
+          uart_->set_target_temp(temp_c);
+        }
       }
     } else if (cluster_id == FanControl::Id) {
       if (attribute_id == FanControl::Attributes::FanMode::Id) {
@@ -296,9 +399,10 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
             uart_->set_fan_speed(FanSpeed::kMedium);
             break;
           case FanControl::FanModeEnum::kHigh:
+          case FanControl::FanModeEnum::kOn:
+            // FanControlCluster maps kOn -> kHigh per Matter spec.
             uart_->set_fan_speed(FanSpeed::kHigh);
             break;
-          case FanControl::FanModeEnum::kOn:
           case FanControl::FanModeEnum::kAuto:
           case FanControl::FanModeEnum::kSmart:
           default:
@@ -369,19 +473,20 @@ void MatterAcBridge::notify_ac_state(const AirConditionerState &state) {
 void MatterAcBridge::update_u8(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, uint8_t value) {
   if (ep == 0) return;
   esp_matter_attr_val_t val = esp_matter_enum8(value);
-  attribute::update(ep, cluster_id, attr_id, &val);
+  attribute::report(ep, cluster_id, attr_id, &val);
 }
 
 void MatterAcBridge::update_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, int16_t value) {
   if (ep == 0) return;
   esp_matter_attr_val_t val = esp_matter_int16(value);
-  attribute::update(ep, cluster_id, attr_id, &val);
+  attribute::report(ep, cluster_id, attr_id, &val);
 }
 
-void MatterAcBridge::update_nullable_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, int16_t value) {
+void MatterAcBridge::update_nullable_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id,
+                                         nullable<int16_t> value) {
   if (ep == 0) return;
   esp_matter_attr_val_t val = esp_matter_nullable_int16(value);
-  attribute::update(ep, cluster_id, attr_id, &val);
+  attribute::report(ep, cluster_id, attr_id, &val);
 }
 
 void MatterAcBridge::mark_matter_write() {
@@ -440,8 +545,16 @@ void MatterAcBridge::sync_measured_humidity(uint16_t humidity_pct) {
 }
 
 void MatterAcBridge::sync_measured_outdoor_temp(int16_t temp_c) {
-  CHIP_ERROR err = TemperatureMeasurement::SetMeasuredValue(
-      ep_outdoor_temp_, chip::app::DataModel::MakeNullable<int16_t>(static_cast<int16_t>(temp_c * 100)));
+  chip::app::DataModel::Nullable<int16_t> measured;
+  if (temp_c < kMinOutdoorTempC || temp_c > kMaxOutdoorTempC) {
+    ESP_LOGW(kTag, "Outdoor temp %d C out of range [%d, %d]; reporting null",
+             static_cast<int>(temp_c), static_cast<int>(kMinOutdoorTempC),
+             static_cast<int>(kMaxOutdoorTempC));
+    measured.SetNull();
+  } else {
+    measured.SetNonNull(static_cast<int16_t>(temp_c * 100));
+  }
+  CHIP_ERROR err = TemperatureMeasurement::SetMeasuredValue(ep_outdoor_temp_, measured);
   if (err != CHIP_NO_ERROR) {
     ESP_LOGW(kTag, "Outdoor temp SetMeasuredValue failed: %" CHIP_ERROR_FORMAT, err.Format());
   }
@@ -450,7 +563,7 @@ void MatterAcBridge::sync_measured_outdoor_temp(int16_t temp_c) {
 void MatterAcBridge::update_bool(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, bool value) {
   if (ep == 0) return;
   esp_matter_attr_val_t val = esp_matter_bool(value);
-  attribute::update(ep, cluster_id, attr_id, &val);
+  attribute::report(ep, cluster_id, attr_id, &val);
 }
 
 void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
@@ -487,9 +600,16 @@ void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
 
   if (st.has_indoor_temp && (first || !last_synced_.has_indoor_temp ||
                              st.indoor_temp_c != last_synced_.indoor_temp_c)) {
+    nullable<int16_t> local_temp;
+    if (st.indoor_temp_c < kMinIndoorTempC || st.indoor_temp_c > kMaxIndoorTempC) {
+      ESP_LOGW(kTag, "Indoor temp %d C out of range [%d, %d]; reporting null",
+               static_cast<int>(st.indoor_temp_c), static_cast<int>(kMinIndoorTempC),
+               static_cast<int>(kMaxIndoorTempC));
+    } else {
+      local_temp = nullable<int16_t>(static_cast<int16_t>(st.indoor_temp_c * 100));
+    }
     update_nullable_i16(ep_thermostat_, Thermostat::Id,
-                        Thermostat::Attributes::LocalTemperature::Id,
-                        static_cast<int16_t>(st.indoor_temp_c * 100));
+                        Thermostat::Attributes::LocalTemperature::Id, local_temp);
   }
 
   if (first || st.power != last_synced_.power || st.fan_speed != last_synced_.fan_speed) {

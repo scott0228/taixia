@@ -55,7 +55,7 @@ void wifi_ip_event_handler(void *, esp_event_base_t base, int32_t event_id, void
   }
 }
 
-void factory_reset_button_task(void *) {
+void run_factory_reset_button_loop() {
   const auto gpio = static_cast<gpio_num_t>(CONFIG_TAIXIA_FACTORY_RESET_GPIO);
   gpio_config_t io_cfg{};
   io_cfg.pin_bit_mask = (1ULL << gpio);
@@ -183,9 +183,9 @@ extern "C" void app_main() {
     g_bridge.notify_ac_state(st);
   }));
 
-  // Start GPIO9 factory reset watcher.
-  xTaskCreate(factory_reset_button_task, "factory_rst", 2048, nullptr, 2, nullptr);
-
   ESP_LOGI(kTag, "TaiXia Matter firmware started (free heap: %lu)",
            static_cast<unsigned long>(esp_get_free_heap_size()));
+
+  // Reuse app_main task (larger stack, zero extra task RAM) for GPIO9 factory reset watcher.
+  run_factory_reset_button_loop();
 }

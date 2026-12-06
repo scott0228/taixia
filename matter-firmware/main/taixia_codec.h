@@ -27,7 +27,6 @@ constexpr uint8_t kSvcIndoorHumidity = 0x14;
 constexpr uint8_t kSvcMildewProof = 0x17;
 constexpr uint8_t kSvcBoost = 0x1A;
 constexpr uint8_t kSvcEco = 0x1B;
-constexpr uint8_t kSvcComfort = 0x1C;
 constexpr uint8_t kSvcBeeper = 0x1E;
 constexpr uint8_t kSvcOutdoorTemp = 0x21;
 constexpr uint8_t kSvcFrostWash = 0x39;
@@ -75,7 +74,6 @@ struct AirConditionerState {
   bool swing_horizontal = false;
   bool eco = false;
   bool boost = false;
-  bool comfort = false;
   bool mildew_proof = false;
   bool frost_wash = false;
   bool beeper = true;  // true = buzzer enabled (TaiSEIA 0x1E == 0)
@@ -97,6 +95,10 @@ ShortFrame build_beeper_frame(bool enabled);
 
 // Verify a complete frame's length and XOR checksum
 bool verify_frame(const uint8_t *frame, size_t len);
+
+// Check whether a 6-byte frame is a valid climate ACK matching `expected_cmd`
+// (compares SA_ID == kSaIdClimate and low 7-bit service ID).
+bool is_ack_frame_for(const uint8_t *frame, size_t len, uint8_t expected_cmd);
 
 // Parse a verified full-status response frame (len > 6) into AirConditionerState.
 // Returns true if frame was a valid full-status payload and updated state.
