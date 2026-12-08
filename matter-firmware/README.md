@@ -7,8 +7,10 @@
 ## 實測規格（ESP32-C3 SuperMini 4MB Flash / 400KB SRAM）
 
 - **建置工具鏈**：ESP-IDF `v5.5` + `espressif/esp_matter` `~1.6.1` Managed Component（自動由 ESP Component Registry 拉取，無需手動編譯 `connectedhomeip`）
-- **實測韌體體積**：`1,661,248 bytes`（`1.58 MiB`），在 4MB 雙 OTA 分區（`ota_0` / `ota_1` 各 `0x1E0000` = `1.88 MiB`）中尚餘 **304 KB（16%）** 空間
-- **實測靜態 DRAM**：`192,822 bytes`（60.01%），保留 `128,474 bytes` 餘裕
+- **實測韌體體積**：`1,655,552 bytes`（`1.58 MiB`），在 4MB 雙 OTA 分區（`ota_0` / `ota_1` 各 `0x1E0000` = `1.88 MiB`）中尚餘 **303 KB（15.8%）** 空間
+- **實測靜態 DRAM**：`173,132 bytes`（53.89%），保留 `148,164 bytes` 餘裕
+- **實測執行期 Heap**：開機後可用 `~38 KB`；BLE 配對期間最低 `~17.6 KB`；配對完成並釋放 BLE 後回升至 `~90 KB`
+- **RAM 調校**：ESP32-C3 的 IRAM 與 DRAM 共用 SRAM，`sdkconfig.defaults` 已關閉 `ESP_WIFI_IRAM_OPT` / `ESP_WIFI_RX_IRAM_OPT`、將 Wi-Fi 靜態 RX buffer 降為 6，並將 NimBLE 精簡為單一 peripheral 連線（關閉 central / observer）。未調校時開機 heap 僅剩 ~10 KB，配對會在 PASE 階段因 `esp-aes: Failed to allocate memory` 失敗
 - **硬體修正**：開機與 Wi-Fi 連線時自動套用 `5.0 dBm` 最大 TX 功率（消除 SuperMini 天線發射失真）與 `WIFI_PS_NONE`（確保 mDNS / IPv6 探索不掉包）
 - **無線更新**：內建輕量區網 HTTP OTA（`POST /ota` + `X-OTA-Token`），並啟用 Bootloader 自動回滾保護（新版本連網穩定運行 30 秒後自動確認有效）
 
@@ -44,6 +46,9 @@ source matter-firmware/scripts/env.sh
 
 # 2. 進入專案目錄
 cd matter-firmware
+
+# （若曾以舊版 sdkconfig.defaults 建置過，先刪除 sdkconfig 才會套用新的預設值）
+# rm sdkconfig
 
 # 3. （建議）自訂 OTA Token 或依機型增減 Endpoint
 idf.py menuconfig
