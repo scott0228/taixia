@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "taixia_codec.h"
+
 namespace taixia {
 
 // What a Matter FanControl PercentSetting write should do on the AC.
@@ -16,6 +18,21 @@ enum class PercentAction : uint8_t {
 // Thresholds match FanControlCluster's own percent -> FanMode mapping
 // (1..33 Low, 34..66 Medium, 67..100 High) so both sides agree.
 PercentAction percent_setting_action(uint8_t percent);
+
+// What a mode switch (送風／除濕／自動) write should do on the AC.
+enum class ModeSwitchAction : uint8_t {
+  kIgnore,           // nothing to send; the next sync restores the switch's real state
+  kPowerOnWithMode,  // power on (if needed) and switch to the switch's mode
+  kPowerOff,
+};
+
+// `on` is the requested switch state, `power`/`current` the AC's latest state,
+// `target` the mode this switch represents. Turning a switch off only powers
+// the AC off when it is actually running in that mode.
+ModeSwitchAction mode_switch_action(bool on, bool power, AcMode current, AcMode target);
+
+// A mode switch reads ON only while the AC is running in its mode.
+bool mode_switch_is_on(bool power, AcMode current, AcMode target);
 
 // Decides when AC state may be pushed to Matter after a Matter-originated write.
 //

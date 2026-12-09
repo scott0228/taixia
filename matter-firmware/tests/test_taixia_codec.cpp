@@ -212,11 +212,33 @@ void test_accumulator_resync_and_stale() {
 
 }  // namespace
 
+void test_parse_error_code() {
+  // Healthy unit reports error code 0.
+  AirConditionerState st;
+  auto ok_frame = make_status_frame({{kSvcPower, 0x00, 0x01}, {kSvcErrorCode, 0x00, 0x00}});
+  assert(parse_status_frame(ok_frame.data(), ok_frame.size(), st));
+  assert(st.has_error_code);
+  assert(st.error_code == 0);
+
+  // Non-zero code means the unit reports a fault.
+  auto fault_frame = make_status_frame({{kSvcPower, 0x00, 0x01}, {kSvcErrorCode, 0x01, 0x23}});
+  assert(parse_status_frame(fault_frame.data(), fault_frame.size(), st));
+  assert(st.has_error_code);
+  assert(st.error_code == 0x0123);
+
+  // 0xFFFF = service unsupported: must not clear or invent a fault.
+  AirConditionerState unsupported;
+  auto na_frame = make_status_frame({{kSvcPower, 0x00, 0x01}, {kSvcErrorCode, 0xFF, 0xFF}});
+  assert(parse_status_frame(na_frame.data(), na_frame.size(), unsupported));
+  assert(!unsupported.has_error_code);
+}
+
 int main() {
   test_short_frames();
   test_parse_full_status_and_reset();
   test_parse_rejects_invalid_and_unknown_only_frames();
   test_accumulator_resync_and_stale();
+  test_parse_error_code();
   std::printf("All taixia_codec unit tests PASSED.\n");
   return 0;
 }

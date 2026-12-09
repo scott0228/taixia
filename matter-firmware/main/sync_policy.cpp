@@ -75,4 +75,16 @@ bool StatusPollGate::write_allowed(uint32_t now_ms) {
   return false;
 }
 
+ModeSwitchAction mode_switch_action(bool on, bool power, AcMode current, AcMode target) {
+  const bool running_in_target = mode_switch_is_on(power, current, target);
+  if (on) {
+    return running_in_target ? ModeSwitchAction::kIgnore : ModeSwitchAction::kPowerOnWithMode;
+  }
+  return running_in_target ? ModeSwitchAction::kPowerOff : ModeSwitchAction::kIgnore;
+}
+
+bool mode_switch_is_on(bool power, AcMode current, AcMode target) {
+  return power && current == target;
+}
+
 }  // namespace taixia

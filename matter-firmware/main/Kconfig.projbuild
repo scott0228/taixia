@@ -65,40 +65,64 @@ menu "TaiXia Matter Air Conditioner Configuration"
             Hold this button (BOOT on ESP32-C3 SuperMini) for 5 seconds to factory reset Matter fabrics.
 
     menu "Enabled Matter Endpoints"
+        # Each is a Bridged Node under the Aggregator (EP 1); the thermostat (冷氣) is always on.
+        # Endpoint IDs are assigned in this order, so toggling one shifts the later IDs:
+        # remove and re-pair the accessory after changing this list.
+
+        config TAIXIA_EP_FAN
+            bool "Fan tile (風扇): fan speed; turning it on while off starts fan-only"
+            default y
+
+        config TAIXIA_EP_MODE_FAN_ONLY
+            bool "Mode switch: Fan-only (送風)"
+            default y
+
+        config TAIXIA_EP_MODE_DRY
+            bool "Mode switch: Dry (除濕)"
+            default y
+
+        config TAIXIA_EP_MODE_AUTO
+            bool "Mode switch: Auto (自動)"
+            default y
+
         config TAIXIA_EP_INDOOR_HUMIDITY
-            bool "EP 2: Indoor Humidity Sensor"
+            bool "Indoor Humidity Sensor (室內濕度)"
             default y
 
         config TAIXIA_EP_OUTDOOR_TEMP
-            bool "EP 3: Outdoor Temperature Sensor"
+            bool "Outdoor Temperature Sensor (室外溫度)"
+            default y
+
+        config TAIXIA_EP_FAULT
+            bool "AC Fault contact sensor (冷氣異常, TaiSEIA error code 0x29)"
             default y
 
         config TAIXIA_EP_SWING_VERTICAL
-            bool "EP 4: Vertical Swing Switch"
+            bool "Vertical Swing Switch (上下擺風)"
             default y
 
         config TAIXIA_EP_SWING_HORIZONTAL
-            bool "EP 5: Horizontal Swing Switch"
+            bool "Horizontal Swing Switch (左右擺風)"
             default y
 
         config TAIXIA_EP_ECO
-            bool "EP 6: ECO Mode Switch"
+            bool "ECO Mode Switch (節電模式)"
             default y
 
         config TAIXIA_EP_BOOST
-            bool "EP 7: BOOST Mode Switch"
+            bool "BOOST Mode Switch (速冷模式)"
             default y
 
         config TAIXIA_EP_MILDEW_PROOF
-            bool "EP 8: Mildew Proof Switch"
+            bool "Mildew Proof Switch (機體防霉)"
             default y
 
         config TAIXIA_EP_FROST_WASH
-            bool "EP 9: Frost Wash Switch"
+            bool "Frost Wash Switch (凍結洗淨)"
             default y
 
         config TAIXIA_EP_BEEPER
-            bool "EP 10: Beeper (Buzzer) Switch"
+            bool "Beeper Switch (蜂鳴器)"
             default y
     endmenu
 

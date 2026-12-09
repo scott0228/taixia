@@ -12,11 +12,18 @@ namespace taixia {
 
 class TaiXiaUart;
 
-// Maps Hitachi TaiSEIA AC state/commands onto Matter endpoints:
-//   EP 1: Thermostat (0x0301) + Fan Control (0x0202)
-//   EP 2: Humidity Sensor (0x0307)           [optional via Kconfig, default on]
-//   EP 3: Temperature Sensor (0x0302)        [optional via Kconfig, default on]
-//   EP 4..10: On/Off Plug-in Units (0x010A)  [Swing V/H, ECO, BOOST, Mildew, Frost Wash, Buzzer]
+// Maps Hitachi TaiSEIA AC state/commands onto Matter endpoints, exposed as a
+// Matter Bridge so controllers (Apple Home, etc.) pick up each endpoint's name
+// from BridgedDeviceBasicInformation.NodeLabel. EP 1 is the Aggregator; every
+// AC function below is a Bridged Node under it (optional ones via Kconfig):
+//   冷氣      Thermostat (0x0301)            power, cool/heat/auto, setpoint, room temp
+//   風扇      Fan (0x002B)                   fan speed; turning it on while off -> fan-only
+//   送風／除濕／自動  On/Off Plug-in Unit (0x010A)  modes Apple Home's dial cannot select
+//   室內濕度  Humidity Sensor (0x0307)
+//   室外溫度  Temperature Sensor (0x0302)
+//   冷氣異常  Contact Sensor (0x0015)        open = AC reports a non-zero error code
+//   上下擺風／左右擺風／節電模式／速冷模式／機體防霉／凍結洗淨／蜂鳴器
+//             On/Off Plug-in Unit (0x010A)
 class MatterAcBridge {
  public:
   esp_err_t init(esp_matter::node_t *node, TaiXiaUart *uart);
@@ -38,6 +45,9 @@ class MatterAcBridge {
   void sync_fan_control(const AirConditionerState &state);
   void sync_measured_humidity(uint16_t humidity_pct);
   void sync_measured_outdoor_temp(int16_t temp_c);
+  void sync_fault(bool fault);
+  void handle_mode_switch(bool on, AcMode target);
+  void handle_fan_speed(FanSpeed speed);
   void mark_matter_write();
   void update_u8(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, uint8_t value);
   void update_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, int16_t value);
@@ -45,12 +55,21 @@ class MatterAcBridge {
                            nullable<int16_t> value);
   void update_bool(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, bool value);
 
-  void attach_fixed_label(esp_matter::endpoint_t *ep, const char *name);
-  uint16_t create_switch_endpoint(esp_matter::node_t *node, const char *name, bool initial_on);
+  esp_matter::endpoint_t *create_bridged_endpoint(esp_matter::node_t *node,
+                                                  const char *unique_id,
+                                                  const char *name);
+  uint16_t create_switch_endpoint(esp_matter::node_t *node, const char *unique_id,
+                                  const char *name, bool initial_on);
 
   TaiXiaUart *uart_ = nullptr;
+  esp_matter::endpoint_t *aggregator_ = nullptr;
 
   uint16_t ep_thermostat_ = 0;
+  uint16_t ep_fan_ = 0;
+  uint16_t ep_mode_fan_only_ = 0;
+  uint16_t ep_mode_dry_ = 0;
+  uint16_t ep_mode_auto_ = 0;
+  uint16_t ep_fault_ = 0;
   uint16_t ep_humidity_ = 0;
   uint16_t ep_outdoor_temp_ = 0;
   uint16_t ep_swing_vertical_ = 0;

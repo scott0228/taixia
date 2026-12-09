@@ -29,6 +29,7 @@ constexpr uint8_t kSvcBoost = 0x1A;
 constexpr uint8_t kSvcEco = 0x1B;
 constexpr uint8_t kSvcBeeper = 0x1E;
 constexpr uint8_t kSvcOutdoorTemp = 0x21;
+constexpr uint8_t kSvcErrorCode = 0x29;
 constexpr uint8_t kSvcFrostWash = 0x39;
 
 constexpr uint8_t kMinFrameLength = 6;
@@ -77,6 +78,9 @@ struct AirConditionerState {
   bool mildew_proof = false;
   bool frost_wash = false;
   bool beeper = true;  // true = buzzer enabled (TaiSEIA 0x1E == 0)
+
+  uint16_t error_code = 0;  // 0 = no fault
+  bool has_error_code = false;
 };
 
 using ShortFrame = std::array<uint8_t, 6>;

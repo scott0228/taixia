@@ -20,7 +20,7 @@ using namespace esp_matter;
 namespace {
 
 constexpr const char *kTag = "taixia.main";
-constexpr uint16_t kCommissioningTimeoutSec = 300;
+constexpr uint16_t kCommissioningTimeoutSec = 900;  // 15 min, the Matter default window
 
 taixia::TaiXiaUart g_uart;
 taixia::MatterAcBridge g_bridge;

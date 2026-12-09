@@ -177,6 +177,11 @@ bool parse_status_frame(const uint8_t *frame, size_t len, AirConditionerState &s
         next.has_outdoor_temp = true;
         parsed_any = true;
         break;
+      case kSvcErrorCode:
+        next.error_code = uval;
+        next.has_error_code = true;
+        parsed_any = true;
+        break;
       case kSvcSwingVertical:
         has_swing_v_flag = true;
         swing_v_flag = (uval >= 1);
