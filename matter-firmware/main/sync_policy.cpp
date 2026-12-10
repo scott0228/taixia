@@ -75,12 +75,18 @@ bool StatusPollGate::write_allowed(uint32_t now_ms) {
   return false;
 }
 
-ModeSwitchAction mode_switch_action(bool on, bool power, AcMode current, AcMode target) {
+std::optional<AcMode> mode_switch_next_mode(bool on, bool power, AcMode current, AcMode target) {
   const bool running_in_target = mode_switch_is_on(power, current, target);
   if (on) {
-    return running_in_target ? ModeSwitchAction::kIgnore : ModeSwitchAction::kPowerOnWithMode;
+    if (running_in_target) {
+      return std::nullopt;
+    }
+    return target;
   }
-  return running_in_target ? ModeSwitchAction::kPowerOff : ModeSwitchAction::kIgnore;
+  if (!running_in_target) {
+    return std::nullopt;
+  }
+  return (target == AcMode::kDry) ? AcMode::kFanOnly : AcMode::kCool;
 }
 
 bool mode_switch_is_on(bool power, AcMode current, AcMode target) {

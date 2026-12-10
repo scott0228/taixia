@@ -19,6 +19,17 @@ using StateCallback = std::function<void(const AirConditionerState &)>;
 // requests never collide on the bus.
 class TaiXiaUart {
  public:
+  // Initializes the UART driver if not yet initialized and probes the AC using
+  // TaiSEIA 0x00 (Register), 0x07 (Read Services), and 0x08 (Full Status) before
+  // starting the background task. Returns true if the AC responded with usable
+  // capabilities within `timeout_ms`.
+  bool probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilities &out_caps);
+
+  // Stores the effective capabilities (e.g. from probe, NVS cache, or fallback)
+  // for diagnostics exposure via get_capabilities().
+  void set_capabilities(const AirConditionerCapabilities &caps);
+  AirConditionerCapabilities get_capabilities() const;
+
   esp_err_t start(StateCallback on_state);
 
   // Thread-safe outbound commands (waits up to 50ms if the command queue is full).
@@ -56,8 +67,10 @@ class TaiXiaUart {
   static void task_entry(void *arg);
   void task_loop();
 
+  esp_err_t ensure_uart_ready();
   bool enqueue(const Command &cmd);
   bool send_write_and_wait_ack(const ShortFrame &frame);
+  void send_raw_frame(const ShortFrame &frame);
   void send_read_status();
   void wait_for_status_response();
 
@@ -67,10 +80,12 @@ class TaiXiaUart {
   bool pump_rx(uint8_t expected_ack_cmd = 0, bool match_ack = false);
   void handle_status_frame(const std::vector<uint8_t> &frame, uint32_t ts);
 
+  bool uart_ready_ = false;
   QueueHandle_t cmd_queue_ = nullptr;
   mutable SemaphoreHandle_t state_mutex_ = nullptr;
   StateCallback on_state_;
   AirConditionerState state_{};
+  AirConditionerCapabilities caps_{};
   uint32_t last_rx_state_ms_ = 0;
   FrameAccumulator accumulator_;
   StatusPollGate poll_gate_{400};  // ~120ms for a 115-byte frame at 9600bps + AC latency

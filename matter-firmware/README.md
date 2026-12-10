@@ -16,32 +16,32 @@
 
 ---
 
-## Matter Endpoint 對應（Bridge 架構，預設全部啟用）
+## Matter Endpoint 對應（Bridge 架構，自動偵測機型能力）
 
 韌體以 **Matter Bridge** 呈現：EP 1 為 Aggregator，其餘每個功能都是掛在其下的 Bridged Node，名稱寫在 `BridgedDeviceBasicInformation.NodeLabel`，Apple Home 等控制器會直接顯示下表的中文名稱，不需手動改名。
+
+開機後會自動以 TaiSEIA `0x00`（註冊）／`0x07`（服務清單）／`0x08`（完整狀態）探測連接的冷氣支援哪些模式與功能，**僅建立機型支援的項目**（例如冷專機自動隱藏暖氣與自動模式），並將結果快取於 NVS 確保重啟時 Endpoint ID 穩定；無回應且無快取時則採用全部啟用的預設值。
 
 | Endpoint | 名稱 | 裝置類型 | 功能 | TaiSEIA Service ID |
 | :--- | :--- | :--- | :--- | :--- |
 | **EP 1** | — | Aggregator (`0x000E`) | 橋接根節點 | — |
-| **EP 2** | 冷氣 | Thermostat (`0x0301`) | 開關、模式（冷/暖/除濕/送風/自動）、目標溫度（16–32°C）、室內溫度 | `0x00`, `0x01`, `0x03`, `0x04` |
-| **EP 3** | 風扇 | Fan (`0x002B`) | 風速（自動/低/中/高）；冷氣關機時調風速會以送風模式開機，關閉則關冷氣 | `0x02` |
-| **EP 4** | 送風 | On/Off Plug-in Unit (`0x010A`) | 開＝以送風模式開機；關＝若正在送風則關機 | `0x00`, `0x01` |
-| **EP 5** | 除濕 | On/Off Plug-in Unit (`0x010A`) | 同上（除濕模式） | `0x00`, `0x01` |
-| **EP 6** | 自動 | On/Off Plug-in Unit (`0x010A`) | 同上（自動模式） | `0x00`, `0x01` |
+| **EP 2** | 冷氣 | Thermostat (`0x0301`) + FanControl (`0x0202`) | 開關、模式（依機型自動啟用冷／暖／自動）、目標溫度、室溫、**上下擺動（RockUpDown）** | `0x00`, `0x01`, `0x03`, `0x04`, `0x0E`/`0x0F` |
+| **EP 3** | 風扇 | Fan (`0x002B`) | 風速（自動/低/中/高；關機時調風速＝送風開機，關閉＝關冷氣）、**左右擺動（RockLeftRight，關閉自動置中；無左右擺風機型改控上下擺動）** | `0x02`, `0x10`/`0x11` |
+| **EP 4** | 送風 | On/Off Plug-in Unit (`0x010A`) | 開＝切至送風；關＝切回冷氣（不關機） | `0x00`, `0x01` |
+| **EP 5** | 除濕 | On/Off Plug-in Unit (`0x010A`) | 開＝切至除濕；關＝切至送風（不關機） | `0x00`, `0x01` |
+| **EP 6** | 自動 | On/Off Plug-in Unit (`0x010A`) | 開＝切至自動；關＝切回冷氣（不關機） | `0x00`, `0x01` |
 | **EP 7** | 室內濕度 | Humidity Sensor (`0x0307`) | 室內相對濕度 | `0x14` |
 | **EP 8** | 室外溫度 | Temperature Sensor (`0x0302`) | 室外溫度 | `0x21` |
 | **EP 9** | 冷氣異常 | Contact Sensor (`0x0015`) | 錯誤碼非 0 時顯示「開啟」（異常），正常為「關閉」 | `0x29` |
-| **EP 10** | 上下擺風 | On/Off Plug-in Unit (`0x010A`) | 上下擺風 | `0x0E` / `0x0F` |
-| **EP 11** | 左右擺風 | On/Off Plug-in Unit (`0x010A`) | 左右擺風（關閉時自動回正置中） | `0x10` / `0x11` |
-| **EP 12** | 節電模式 | On/Off Plug-in Unit (`0x010A`) | 節電模式（ECO） | `0x1B` |
-| **EP 13** | 速冷模式 | On/Off Plug-in Unit (`0x010A`) | 速冷模式（BOOST） | `0x1A` |
-| **EP 14** | 機體防霉 | On/Off Plug-in Unit (`0x010A`) | 機體防霉 | `0x17` |
-| **EP 15** | 凍結洗淨 | On/Off Plug-in Unit (`0x010A`) | 凍結洗淨 | `0x39` |
-| **EP 16** | 蜂鳴器 | On/Off Plug-in Unit (`0x010A`) | 蜂鳴器（已內建日立反相邏輯 `0=開, 1=靜音`） | `0x1E` |
+| **EP 10** | 節電模式 | On/Off Plug-in Unit (`0x010A`) | 節電模式（ECO） | `0x1B` |
+| **EP 11** | 速冷模式 | On/Off Plug-in Unit (`0x010A`) | 速冷模式（BOOST） | `0x1A` |
+| **EP 12** | 機體防霉 | On/Off Plug-in Unit (`0x010A`) | 機體防霉 | `0x17` |
+| **EP 13** | 凍結洗淨 | On/Off Plug-in Unit (`0x010A`) | 凍結洗淨 | `0x39` |
+| **EP 14** | 蜂鳴器 | On/Off Plug-in Unit (`0x010A`) | 蜂鳴器（已內建日立反相邏輯 `0=開, 1=靜音`） | `0x1E` |
 
-> 可透過 `idf.py menuconfig` → **TaiXia Matter Air Conditioner Configuration** → **Enabled Matter Endpoints** 自由開關 EP 3 ~ EP 16、修改 UART 腳位、調整 Wi-Fi 功率與設定自訂 `X-OTA-Token`。
-> 開關類 Endpoint 只建立 Identify + OnOff 兩個 cluster（省略 Groups、ScenesManagement 與 OnOff Lighting feature）。完整的 Plug-in Unit 在 10 個開關上會多吃約 17 KB heap，開機 heap 只剩 ~20 KB，BLE 配對時會記憶體不足。
-> ⚠️ **注意**：配對完成後若修改 Kconfig 增減中間 Endpoint 再透過 OTA 升級，後續 Endpoint ID 會順移，可能導致既有房間歸屬與自動化錯位；變更 Endpoint 清單後建議移除配件並重新配對。
+> 可透過 `idf.py menuconfig` → **TaiXia Matter Air Conditioner Configuration** → **Enabled Matter Endpoints** 手動關閉不需要的項目、修改 UART 腳位、調整 Wi-Fi 功率與設定自訂 `X-OTA-Token`。
+> 開關類 Endpoint 只建立 Identify + OnOff 兩個 cluster（省略 Groups、ScenesManagement 與 OnOff Lighting feature），以在 ESP32-C3 上保留足夠的 BLE 配對 Heap 空間。
+> ⚠️ **注意**：配對前請先將模組接上冷氣並通電等約 10 秒讓能力偵測完成；若之後換裝不同機型冷氣或修改 Kconfig 增減中間 Endpoint，後續 Endpoint ID 會順移，建議移除配件並重新配對（或長按 BOOT 鍵 5 秒清除 NVS 重新偵測）。
 
 ---
 

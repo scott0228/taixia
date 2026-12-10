@@ -70,6 +70,20 @@ const char *fan_speed_to_str(FanSpeed speed) {
   return "unknown";
 }
 
+void sanitize_json_str(const char *src, char *dst, size_t dst_size) {
+  if (!dst || dst_size == 0) {
+    return;
+  }
+  size_t out = 0;
+  for (size_t i = 0; src && src[i] != '\0' && out + 1 < dst_size; ++i) {
+    const unsigned char ch = static_cast<unsigned char>(src[i]);
+    if (ch >= 0x20 && ch <= 0x7E && ch != '"' && ch != '\\') {
+      dst[out++] = static_cast<char>(ch);
+    }
+  }
+  dst[out] = '\0';
+}
+
 bool constant_time_eq(const char *a, size_t a_len, const char *b, size_t b_len) {
   uint8_t diff = (a_len != b_len) ? 1 : 0;
   for (size_t i = 0; i < b_len; ++i) {
@@ -108,10 +122,17 @@ esp_err_t status_get_handler(httpd_req_t *req) {
   }
 
   AirConditionerState st{};
+  AirConditionerCapabilities caps{};
   uint32_t age_ms = 0;
   if (g_uart) {
     st = g_uart->get_state(&age_ms);
+    caps = g_uart->get_capabilities();
   }
+
+  char brand_safe[24];
+  char model_safe[24];
+  sanitize_json_str(caps.brand, brand_safe, sizeof(brand_safe));
+  sanitize_json_str(caps.model, model_safe, sizeof(model_safe));
 
   char indoor_temp_str[16];
   char indoor_humidity_str[16];
@@ -141,12 +162,16 @@ esp_err_t status_get_handler(httpd_req_t *req) {
     std::strcpy(error_code_str, "null");
   }
 
-  char resp[768];
+  char resp[1280];
   const int n = std::snprintf(
       resp, sizeof(resp),
       "{\"version\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
       "\"partition\":\"%s\",\"pending_verify\":%s,"
       "\"free_heap\":%lu,\"min_free_heap\":%lu,\"wifi_rssi\":%d,"
+      "\"capabilities\":{\"detected\":%s,\"from_service_list\":%s,"
+      "\"brand\":\"%s\",\"model\":\"%s\",\"temp_range\":[%d,%d],"
+      "\"modes\":{\"cool\":%s,\"dry\":%s,\"fan_only\":%s,\"auto\":%s,\"heat\":%s},"
+      "\"swing_v\":%s,\"swing_h\":%s,\"services_hex\":\"%s\"},"
       "\"ac\":{\"valid\":%s,\"age_ms\":%lu,\"power\":%s,\"mode\":\"%s\",\"fan_speed\":\"%s\","
       "\"target_temp\":%d,\"indoor_temp\":%s,\"indoor_humidity\":%s,\"outdoor_temp\":%s,"
       "\"error_code\":%s,\"swing_v\":%s,\"swing_h\":%s,\"eco\":%s,\"boost\":%s,"
@@ -159,6 +184,20 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       static_cast<unsigned long>(esp_get_free_heap_size()),
       static_cast<unsigned long>(esp_get_minimum_free_heap_size()),
       rssi,
+      caps.detected ? "true" : "false",
+      caps.from_service_list ? "true" : "false",
+      brand_safe,
+      model_safe,
+      static_cast<int>(caps.min_temp_c),
+      static_cast<int>(caps.max_temp_c),
+      caps.mode_cool ? "true" : "false",
+      caps.mode_dry ? "true" : "false",
+      caps.mode_fan_only ? "true" : "false",
+      caps.mode_auto ? "true" : "false",
+      caps.mode_heat ? "true" : "false",
+      caps.swing_vertical ? "true" : "false",
+      caps.swing_horizontal ? "true" : "false",
+      caps.services_hex,
       st.valid ? "true" : "false",
       static_cast<unsigned long>(age_ms),
       st.power ? "true" : "false",

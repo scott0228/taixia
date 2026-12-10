@@ -43,8 +43,6 @@ using namespace esp_matter::attribute;
 using namespace chip::app::Clusters;
 
 constexpr const char *kTag = "taixia.matter";
-constexpr int16_t kMinTempC = 16;
-constexpr int16_t kMaxTempC = 32;
 constexpr int16_t kMinIndoorTempC = -10;
 constexpr int16_t kMaxIndoorTempC = 60;
 constexpr int16_t kMinOutdoorTempC = -20;
@@ -115,11 +113,11 @@ uint8_t fan_speed_to_percent(bool power, FanSpeed speed) {
   }
 }
 
-int16_t clamp_temp_c(int16_t temp_c) {
-  return std::max(kMinTempC, std::min(kMaxTempC, temp_c));
-}
-
 }  // namespace
+
+int16_t MatterAcBridge::clamp_temp_c(int16_t temp_c) const {
+  return std::max(caps_.min_temp_c, std::min(caps_.max_temp_c, temp_c));
+}
 
 // Creates a Bridged Node endpoint under the aggregator whose
 // BridgedDeviceBasicInformation.NodeLabel carries the display name; the caller
@@ -184,11 +182,13 @@ uint16_t MatterAcBridge::create_switch_endpoint(node_t *node, const char *unique
   return id;
 }
 
-esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
+esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart,
+                               const AirConditionerCapabilities &caps) {
   if (!node || !uart) {
     return ESP_ERR_INVALID_ARG;
   }
   uart_ = uart;
+  caps_ = caps;
 
   // EP 1: Aggregator — every AC function below is a Bridged Node under it.
   endpoint::aggregator::config_t aggregator_cfg;
@@ -199,18 +199,28 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
   }
   ESP_LOGI(kTag, "Created Aggregator endpoint #%u", endpoint::get_id(aggregator_));
 
-  // EP 2: Thermostat (0x0301)
+  // EP 2: Thermostat (0x0301) [+ optional FanControl RockUpDown for vertical swing]
+  const bool has_heat = caps_.mode_heat;
+  // Matter Thermostat AutoMode requires both Cooling and Heating features.
+  const bool has_thermo_auto = caps_.mode_auto && has_heat;
+  const int16_t default_setpoint_c100 = clamp_temp_c(26) * 100;
+
   endpoint::thermostat::config_t thermo_cfg;
   thermo_cfg.thermostat.local_temperature = nullable<int16_t>();
-  thermo_cfg.thermostat.control_sequence_of_operation =
-      static_cast<uint8_t>(Thermostat::ControlSequenceOfOperationEnum::kCoolingAndHeating);
+  thermo_cfg.thermostat.control_sequence_of_operation = static_cast<uint8_t>(
+      has_heat ? Thermostat::ControlSequenceOfOperationEnum::kCoolingAndHeating
+               : Thermostat::ControlSequenceOfOperationEnum::kCoolingOnly);
   thermo_cfg.thermostat.system_mode = static_cast<uint8_t>(Thermostat::SystemModeEnum::kOff);
-  thermo_cfg.thermostat.feature_flags = cluster::thermostat::feature::cooling::get_id() |
-                                        cluster::thermostat::feature::heating::get_id() |
-                                        cluster::thermostat::feature::auto_mode::get_id();
-  thermo_cfg.thermostat.features.cooling.occupied_cooling_setpoint = 2600;
-  thermo_cfg.thermostat.features.heating.occupied_heating_setpoint = 2600;
-  thermo_cfg.thermostat.features.auto_mode.min_setpoint_dead_band = 0;
+  thermo_cfg.thermostat.feature_flags = cluster::thermostat::feature::cooling::get_id();
+  thermo_cfg.thermostat.features.cooling.occupied_cooling_setpoint = default_setpoint_c100;
+  if (has_heat) {
+    thermo_cfg.thermostat.feature_flags |= cluster::thermostat::feature::heating::get_id();
+    thermo_cfg.thermostat.features.heating.occupied_heating_setpoint = default_setpoint_c100;
+  }
+  if (has_thermo_auto) {
+    thermo_cfg.thermostat.feature_flags |= cluster::thermostat::feature::auto_mode::get_id();
+    thermo_cfg.thermostat.features.auto_mode.min_setpoint_dead_band = 0;
+  }
 
   endpoint_t *ep1 = create_bridged_endpoint(node, "taixia-ac", "冷氣");
   if (!ep1) {
@@ -226,22 +236,50 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
 
   cluster_t *thermo_cluster = cluster::get(ep1, Thermostat::Id);
   if (thermo_cluster) {
-    cluster::thermostat::attribute::create_abs_min_cool_setpoint_limit(thermo_cluster, kMinTempC * 100);
-    cluster::thermostat::attribute::create_abs_max_cool_setpoint_limit(thermo_cluster, kMaxTempC * 100);
-    cluster::thermostat::attribute::create_abs_min_heat_setpoint_limit(thermo_cluster, kMinTempC * 100);
-    cluster::thermostat::attribute::create_abs_max_heat_setpoint_limit(thermo_cluster, kMaxTempC * 100);
-    cluster::thermostat::attribute::create_min_cool_setpoint_limit(thermo_cluster, kMinTempC * 100);
-    cluster::thermostat::attribute::create_max_cool_setpoint_limit(thermo_cluster, kMaxTempC * 100);
-    cluster::thermostat::attribute::create_min_heat_setpoint_limit(thermo_cluster, kMinTempC * 100);
-    cluster::thermostat::attribute::create_max_heat_setpoint_limit(thermo_cluster, kMaxTempC * 100);
+    const int16_t min_c100 = static_cast<int16_t>(caps_.min_temp_c * 100);
+    const int16_t max_c100 = static_cast<int16_t>(caps_.max_temp_c * 100);
+    cluster::thermostat::attribute::create_abs_min_cool_setpoint_limit(thermo_cluster, min_c100);
+    cluster::thermostat::attribute::create_abs_max_cool_setpoint_limit(thermo_cluster, max_c100);
+    cluster::thermostat::attribute::create_min_cool_setpoint_limit(thermo_cluster, min_c100);
+    cluster::thermostat::attribute::create_max_cool_setpoint_limit(thermo_cluster, max_c100);
+    if (has_heat) {
+      cluster::thermostat::attribute::create_abs_min_heat_setpoint_limit(thermo_cluster, min_c100);
+      cluster::thermostat::attribute::create_abs_max_heat_setpoint_limit(thermo_cluster, max_c100);
+      cluster::thermostat::attribute::create_min_heat_setpoint_limit(thermo_cluster, min_c100);
+      cluster::thermostat::attribute::create_max_heat_setpoint_limit(thermo_cluster, max_c100);
+    }
   }
 
-  ESP_LOGI(kTag, "Created Thermostat endpoint #%u", ep_thermostat_);
+  // Expose vertical swing directly on the Thermostat tile via FanControl RockUpDown
+  // so Apple Home shows an "Oscillate" toggle inside the AC card.
+  if (caps_.swing_vertical) {
+    cluster::fan_control::config_t thermo_fan_cfg;
+    thermo_fan_cfg.fan_mode = static_cast<uint8_t>(FanControl::FanModeEnum::kOff);
+    thermo_fan_cfg.fan_mode_sequence =
+        static_cast<uint8_t>(FanControl::FanModeSequenceEnum::kOffLowMedHighAuto);
+    thermo_fan_cfg.percent_setting = nullable<uint8_t>(0);
+    thermo_fan_cfg.percent_current = 0;
+    cluster_t *thermo_fan = cluster::fan_control::create(ep1, &thermo_fan_cfg, CLUSTER_FLAG_SERVER);
+    if (thermo_fan) {
+      cluster::fan_control::feature::fan_auto::add(thermo_fan);
+      cluster::fan_control::feature::rocking::config_t rock_cfg;
+      rock_cfg.rock_support = static_cast<uint8_t>(FanControl::RockBitmap::kRockUpDown);
+      rock_cfg.rock_setting = 0;
+      if (cluster::fan_control::feature::rocking::add(thermo_fan, &rock_cfg) == ESP_OK) {
+        thermostat_has_fan_ = true;
+        thermostat_rock_mask_ = rock_cfg.rock_support;
+      }
+    }
+  }
+
+  ESP_LOGI(kTag, "Created Thermostat endpoint #%u (heat=%d, auto=%d, temp=%d..%dC, swingV=%d)",
+           ep_thermostat_, has_heat, has_thermo_auto, static_cast<int>(caps_.min_temp_c),
+           static_cast<int>(caps_.max_temp_c), thermostat_has_fan_);
 
 #if CONFIG_TAIXIA_EP_FAN
-  {
-    // Separate Fan tile: Apple Home shows a speed slider for it, which it does
-    // not for a FanControl cluster sitting on the thermostat endpoint.
+  if (caps_.fan_speed) {
+    // Separate Fan tile: Apple Home shows a speed slider and an Oscillate toggle
+    // (horizontal swing when supported; falls back to vertical swing otherwise).
     endpoint::fan::config_t fan_cfg;
     fan_cfg.fan_control.fan_mode = static_cast<uint8_t>(FanControl::FanModeEnum::kOff);
     fan_cfg.fan_control.fan_mode_sequence =
@@ -254,9 +292,23 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
         cluster_t *fan_cluster = cluster::get(ep, FanControl::Id);
         if (fan_cluster) {
           cluster::fan_control::feature::fan_auto::add(fan_cluster);
+          uint8_t rock_support = 0;
+          if (caps_.swing_horizontal) {
+            rock_support = static_cast<uint8_t>(FanControl::RockBitmap::kRockLeftRight);
+          } else if (caps_.swing_vertical) {
+            rock_support = static_cast<uint8_t>(FanControl::RockBitmap::kRockUpDown);
+          }
+          if (rock_support != 0) {
+            cluster::fan_control::feature::rocking::config_t rock_cfg;
+            rock_cfg.rock_support = rock_support;
+            rock_cfg.rock_setting = 0;
+            if (cluster::fan_control::feature::rocking::add(fan_cluster, &rock_cfg) == ESP_OK) {
+              fan_rock_mask_ = rock_support;
+            }
+          }
         }
         ep_fan_ = endpoint::get_id(ep);
-        ESP_LOGI(kTag, "Created Fan endpoint #%u", ep_fan_);
+        ESP_LOGI(kTag, "Created Fan endpoint #%u (rock_mask=0x%02x)", ep_fan_, fan_rock_mask_);
       } else {
         ESP_LOGE(kTag, "Failed to add Fan device type");
         endpoint::destroy(node, ep);
@@ -266,17 +318,23 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
 #endif
 
 #if CONFIG_TAIXIA_EP_MODE_FAN_ONLY
-  ep_mode_fan_only_ = create_switch_endpoint(node, "taixia-mode-fan", "送風", false);
+  if (caps_.mode_fan_only) {
+    ep_mode_fan_only_ = create_switch_endpoint(node, "taixia-mode-fan", "送風", false);
+  }
 #endif
 #if CONFIG_TAIXIA_EP_MODE_DRY
-  ep_mode_dry_ = create_switch_endpoint(node, "taixia-mode-dry", "除濕", false);
+  if (caps_.mode_dry) {
+    ep_mode_dry_ = create_switch_endpoint(node, "taixia-mode-dry", "除濕", false);
+  }
 #endif
 #if CONFIG_TAIXIA_EP_MODE_AUTO
-  ep_mode_auto_ = create_switch_endpoint(node, "taixia-mode-auto", "自動", false);
+  if (caps_.mode_auto) {
+    ep_mode_auto_ = create_switch_endpoint(node, "taixia-mode-auto", "自動", false);
+  }
 #endif
 
 #if CONFIG_TAIXIA_EP_INDOOR_HUMIDITY
-  {
+  if (caps_.indoor_humidity) {
     endpoint::humidity_sensor::config_t hum_cfg;
     hum_cfg.relative_humidity_measurement.measured_value = nullable<uint16_t>();
     hum_cfg.relative_humidity_measurement.min_measured_value = nullable<uint16_t>(0);
@@ -295,7 +353,7 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
 #endif
 
 #if CONFIG_TAIXIA_EP_OUTDOOR_TEMP
-  {
+  if (caps_.outdoor_temp) {
     endpoint::temperature_sensor::config_t temp_cfg;
     temp_cfg.temperature_measurement.measured_value = nullable<int16_t>();
     temp_cfg.temperature_measurement.min_measured_value =
@@ -316,7 +374,7 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
 #endif
 
 #if CONFIG_TAIXIA_EP_FAULT
-  {
+  if (caps_.error_code) {
     // Contact Sensor: StateValue true = contact (closed) = normal; false = open = fault.
     endpoint::contact_sensor::config_t fault_cfg;
     fault_cfg.boolean_state.state_value = true;
@@ -333,26 +391,30 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
   }
 #endif
 
-#if CONFIG_TAIXIA_EP_SWING_VERTICAL
-  ep_swing_vertical_ = create_switch_endpoint(node, "taixia-swing-v", "上下擺風", false);
-#endif
-#if CONFIG_TAIXIA_EP_SWING_HORIZONTAL
-  ep_swing_horizontal_ = create_switch_endpoint(node, "taixia-swing-h", "左右擺風", false);
-#endif
 #if CONFIG_TAIXIA_EP_ECO
-  ep_eco_ = create_switch_endpoint(node, "taixia-eco", "節電模式", false);
+  if (caps_.eco) {
+    ep_eco_ = create_switch_endpoint(node, "taixia-eco", "節電模式", false);
+  }
 #endif
 #if CONFIG_TAIXIA_EP_BOOST
-  ep_boost_ = create_switch_endpoint(node, "taixia-boost", "速冷模式", false);
+  if (caps_.boost) {
+    ep_boost_ = create_switch_endpoint(node, "taixia-boost", "速冷模式", false);
+  }
 #endif
 #if CONFIG_TAIXIA_EP_MILDEW_PROOF
-  ep_mildew_proof_ = create_switch_endpoint(node, "taixia-mildew", "機體防霉", false);
+  if (caps_.mildew_proof) {
+    ep_mildew_proof_ = create_switch_endpoint(node, "taixia-mildew", "機體防霉", false);
+  }
 #endif
 #if CONFIG_TAIXIA_EP_FROST_WASH
-  ep_frost_wash_ = create_switch_endpoint(node, "taixia-frost-wash", "凍結洗淨", false);
+  if (caps_.frost_wash) {
+    ep_frost_wash_ = create_switch_endpoint(node, "taixia-frost-wash", "凍結洗淨", false);
+  }
 #endif
 #if CONFIG_TAIXIA_EP_BEEPER
-  ep_beeper_ = create_switch_endpoint(node, "taixia-buzzer", "蜂鳴器", true);
+  if (caps_.beeper) {
+    ep_beeper_ = create_switch_endpoint(node, "taixia-buzzer", "蜂鳴器", true);
+  }
 #endif
 
   return ESP_OK;
@@ -419,57 +481,14 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
           uart_->set_target_temp(temp_c);
         }
       }
+    } else if (thermostat_has_fan_ && cluster_id == FanControl::Id) {
+      handle_fan_control_update(endpoint_id, attribute_id, val);
     }
     return ESP_OK;
   }
 
-  if (endpoint_id == ep_fan_ && cluster_id == FanControl::Id) {
-    if (attribute_id == FanControl::Attributes::FanMode::Id) {
-      switch (static_cast<FanControl::FanModeEnum>(val->val.u8)) {
-        case FanControl::FanModeEnum::kOff:
-          mark_matter_write();
-          set_expected_power_mode(false, last_active_mode_);
-          ESP_LOGI(kTag, "Matter -> AC: Fan OFF (power off)");
-          uart_->set_power_and_mode(false, last_active_mode_);
-          break;
-        case FanControl::FanModeEnum::kLow:
-          handle_fan_speed(FanSpeed::kLow);
-          break;
-        case FanControl::FanModeEnum::kMedium:
-          handle_fan_speed(FanSpeed::kMedium);
-          break;
-        case FanControl::FanModeEnum::kHigh:
-        case FanControl::FanModeEnum::kOn:
-          // FanControlCluster maps kOn -> kHigh per Matter spec.
-          handle_fan_speed(FanSpeed::kHigh);
-          break;
-        case FanControl::FanModeEnum::kAuto:
-        case FanControl::FanModeEnum::kSmart:
-        default:
-          handle_fan_speed(FanSpeed::kAuto);
-          break;
-      }
-    } else if (attribute_id == FanControl::Attributes::PercentSetting::Id) {
-      switch (percent_setting_action(val->val.u8)) {
-        case PercentAction::kIgnore:
-          // Null PercentSetting only accompanies FanMode=Auto, which is handled above.
-          break;
-        case PercentAction::kPowerOff:
-          mark_matter_write();
-          set_expected_power_mode(false, last_active_mode_);
-          uart_->set_power_and_mode(false, last_active_mode_);
-          break;
-        case PercentAction::kLow:
-          handle_fan_speed(FanSpeed::kLow);
-          break;
-        case PercentAction::kMedium:
-          handle_fan_speed(FanSpeed::kMedium);
-          break;
-        case PercentAction::kHigh:
-          handle_fan_speed(FanSpeed::kHigh);
-          break;
-      }
-    }
+  if (endpoint_id == ep_fan_ && ep_fan_ != 0 && cluster_id == FanControl::Id) {
+    handle_fan_control_update(endpoint_id, attribute_id, val);
     return ESP_OK;
   }
 
@@ -482,12 +501,6 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
       handle_mode_switch(endpoint_id, on, AcMode::kDry);
     } else if (endpoint_id == ep_mode_auto_) {
       handle_mode_switch(endpoint_id, on, AcMode::kAuto);
-    } else if (endpoint_id == ep_swing_vertical_) {
-      mark_matter_write();
-      uart_->set_swing_vertical(on);
-    } else if (endpoint_id == ep_swing_horizontal_) {
-      mark_matter_write();
-      uart_->set_swing_horizontal(on);
     } else if (endpoint_id == ep_eco_) {
       mark_matter_write();
       uart_->set_eco(on);
@@ -507,6 +520,69 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
   }
 
   return ESP_OK;
+}
+
+void MatterAcBridge::handle_fan_control_update(uint16_t ep, uint32_t attribute_id,
+                                               const esp_matter_attr_val_t *val) {
+  if (attribute_id == FanControl::Attributes::FanMode::Id) {
+    switch (static_cast<FanControl::FanModeEnum>(val->val.u8)) {
+      case FanControl::FanModeEnum::kOff:
+        mark_matter_write();
+        set_expected_power_mode(false, last_active_mode_);
+        ESP_LOGI(kTag, "Matter -> AC: Fan OFF (power off)");
+        uart_->set_power_and_mode(false, last_active_mode_);
+        break;
+      case FanControl::FanModeEnum::kLow:
+        handle_fan_speed(FanSpeed::kLow);
+        break;
+      case FanControl::FanModeEnum::kMedium:
+        handle_fan_speed(FanSpeed::kMedium);
+        break;
+      case FanControl::FanModeEnum::kHigh:
+      case FanControl::FanModeEnum::kOn:
+        // FanControlCluster maps kOn -> kHigh per Matter spec.
+        handle_fan_speed(FanSpeed::kHigh);
+        break;
+      case FanControl::FanModeEnum::kAuto:
+      case FanControl::FanModeEnum::kSmart:
+      default:
+        handle_fan_speed(FanSpeed::kAuto);
+        break;
+    }
+  } else if (attribute_id == FanControl::Attributes::PercentSetting::Id) {
+    switch (percent_setting_action(val->val.u8)) {
+      case PercentAction::kIgnore:
+        // Null PercentSetting only accompanies FanMode=Auto, which is handled above.
+        break;
+      case PercentAction::kPowerOff:
+        mark_matter_write();
+        set_expected_power_mode(false, last_active_mode_);
+        uart_->set_power_and_mode(false, last_active_mode_);
+        break;
+      case PercentAction::kLow:
+        handle_fan_speed(FanSpeed::kLow);
+        break;
+      case PercentAction::kMedium:
+        handle_fan_speed(FanSpeed::kMedium);
+        break;
+      case PercentAction::kHigh:
+        handle_fan_speed(FanSpeed::kHigh);
+        break;
+    }
+  } else if (attribute_id == FanControl::Attributes::RockSetting::Id) {
+    const uint8_t rock = val->val.u8;
+    const uint8_t mask = (ep == ep_thermostat_) ? thermostat_rock_mask_ : fan_rock_mask_;
+    const bool enabled = (rock & mask) != 0;
+    if (mask == static_cast<uint8_t>(FanControl::RockBitmap::kRockUpDown)) {
+      mark_matter_write();
+      ESP_LOGI(kTag, "Matter -> AC: Vertical swing %s (ep #%u)", enabled ? "ON" : "OFF", ep);
+      uart_->set_swing_vertical(enabled);
+    } else if (mask == static_cast<uint8_t>(FanControl::RockBitmap::kRockLeftRight)) {
+      mark_matter_write();
+      ESP_LOGI(kTag, "Matter -> AC: Horizontal swing %s (ep #%u)", enabled ? "ON" : "OFF", ep);
+      uart_->set_swing_horizontal(enabled);
+    }
+  }
 }
 
 void MatterAcBridge::notify_ac_state(const AirConditionerState &state) {
@@ -556,24 +632,17 @@ void MatterAcBridge::handle_mode_switch(uint16_t ep, bool on, AcMode target) {
   bool cur_power = false;
   AcMode cur_mode = AcMode::kCool;
   current_effective_power_mode(cur_power, cur_mode);
-  switch (mode_switch_action(on, cur_power, cur_mode, target)) {
-    case ModeSwitchAction::kPowerOnWithMode:
-      mark_matter_write();
-      last_active_mode_ = target;
-      set_expected_power_mode(true, target);
-      ESP_LOGI(kTag, "Matter -> AC: mode switch ON (mode %u)", static_cast<unsigned>(target));
-      uart_->set_power_and_mode(true, target);
-      break;
-    case ModeSwitchAction::kPowerOff:
-      mark_matter_write();
-      set_expected_power_mode(false, cur_mode);
-      ESP_LOGI(kTag, "Matter -> AC: mode switch OFF (power off)");
-      uart_->set_power_and_mode(false, target);
-      break;
-    case ModeSwitchAction::kIgnore:
-      restore_mode_switch_async(ep, target);
-      break;
+  const auto next_mode = mode_switch_next_mode(on, cur_power, cur_mode, target);
+  if (!next_mode.has_value()) {
+    restore_mode_switch_async(ep, target);
+    return;
   }
+  mark_matter_write();
+  last_active_mode_ = *next_mode;
+  set_expected_power_mode(true, *next_mode);
+  ESP_LOGI(kTag, "Matter -> AC: mode switch %s -> mode %u", on ? "ON" : "OFF",
+           static_cast<unsigned>(*next_mode));
+  uart_->set_power_and_mode(true, *next_mode);
 }
 
 void MatterAcBridge::handle_fan_speed(FanSpeed speed) {
@@ -643,10 +712,11 @@ void MatterAcBridge::on_deferred_sync_timer(chip::System::Layer *, void *ctx) {
   self->uart_->request_status_poll();
 }
 
-void MatterAcBridge::sync_fan_control(const AirConditionerState &st) {
-  auto *fan = FanControl::FindClusterOnEndpoint(ep_fan_);
+void MatterAcBridge::sync_fan_endpoint(uint16_t ep, uint8_t rock_mask,
+                                       const AirConditionerState &st) {
+  auto *fan = FanControl::FindClusterOnEndpoint(ep);
   if (!fan) {
-    ESP_LOGW(kTag, "FanControl cluster not found on endpoint %u", ep_fan_);
+    ESP_LOGW(kTag, "FanControl cluster not found on endpoint %u", ep);
     return;
   }
   // SetFanMode derives PercentSetting itself (Auto -> null, Low/Med/High -> 33/66/100).
@@ -654,9 +724,33 @@ void MatterAcBridge::sync_fan_control(const AirConditionerState &st) {
   // percentage and turn Auto into Medium.
   const auto status = fan->SetFanMode(fan_speed_to_matter_mode(st.power, st.fan_speed));
   if (status != chip::Protocols::InteractionModel::Status::Success) {
-    ESP_LOGW(kTag, "FanControl SetFanMode failed: 0x%02x", static_cast<unsigned>(status));
+    ESP_LOGW(kTag, "FanControl SetFanMode failed on ep %u: 0x%02x", ep,
+             static_cast<unsigned>(status));
   }
   fan->SetPercentCurrent(fan_speed_to_percent(st.power, st.fan_speed));
+  if (rock_mask != 0) {
+    bool swinging = false;
+    if (rock_mask == static_cast<uint8_t>(FanControl::RockBitmap::kRockUpDown)) {
+      swinging = st.swing_vertical;
+    } else if (rock_mask == static_cast<uint8_t>(FanControl::RockBitmap::kRockLeftRight)) {
+      swinging = st.swing_horizontal;
+    }
+    const auto rock_status =
+        fan->SetRockSetting(chip::BitMask<FanControl::RockBitmap>(swinging ? rock_mask : 0));
+    if (rock_status != chip::Protocols::InteractionModel::Status::Success) {
+      ESP_LOGW(kTag, "FanControl SetRockSetting failed on ep %u: 0x%02x", ep,
+               static_cast<unsigned>(rock_status));
+    }
+  }
+}
+
+void MatterAcBridge::sync_fan_control(const AirConditionerState &st) {
+  if (thermostat_has_fan_ && ep_thermostat_ != 0) {
+    sync_fan_endpoint(ep_thermostat_, thermostat_rock_mask_, st);
+  }
+  if (ep_fan_ != 0) {
+    sync_fan_endpoint(ep_fan_, fan_rock_mask_, st);
+  }
 }
 
 void MatterAcBridge::sync_measured_humidity(uint16_t humidity_pct) {
@@ -731,8 +825,10 @@ void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
     const int16_t setpoint_c100 = clamp_temp_c(st.target_temp_c) * 100;
     update_i16(ep_thermostat_, Thermostat::Id,
                Thermostat::Attributes::OccupiedCoolingSetpoint::Id, setpoint_c100);
-    update_i16(ep_thermostat_, Thermostat::Id,
-               Thermostat::Attributes::OccupiedHeatingSetpoint::Id, setpoint_c100);
+    if (caps_.mode_heat) {
+      update_i16(ep_thermostat_, Thermostat::Id,
+                 Thermostat::Attributes::OccupiedHeatingSetpoint::Id, setpoint_c100);
+    }
   }
 
   if (st.has_indoor_temp && (first || !last_synced_.has_indoor_temp ||
@@ -749,8 +845,10 @@ void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
                         Thermostat::Attributes::LocalTemperature::Id, local_temp);
   }
 
-  if (ep_fan_ &&
-      (first || st.power != last_synced_.power || st.fan_speed != last_synced_.fan_speed)) {
+  if ((thermostat_has_fan_ || ep_fan_) &&
+      (first || st.power != last_synced_.power || st.fan_speed != last_synced_.fan_speed ||
+       st.swing_vertical != last_synced_.swing_vertical ||
+       st.swing_horizontal != last_synced_.swing_horizontal)) {
     sync_fan_control(st);
   }
 
@@ -784,12 +882,6 @@ void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
     sync_measured_outdoor_temp(st.outdoor_temp_c);
   }
 
-  if (ep_swing_vertical_ && (first || st.swing_vertical != last_synced_.swing_vertical)) {
-    update_bool(ep_swing_vertical_, OnOff::Id, OnOff::Attributes::OnOff::Id, st.swing_vertical);
-  }
-  if (ep_swing_horizontal_ && (first || st.swing_horizontal != last_synced_.swing_horizontal)) {
-    update_bool(ep_swing_horizontal_, OnOff::Id, OnOff::Attributes::OnOff::Id, st.swing_horizontal);
-  }
   if (ep_eco_ && (first || st.eco != last_synced_.eco)) {
     update_bool(ep_eco_, OnOff::Id, OnOff::Attributes::OnOff::Id, st.eco);
   }

@@ -66,11 +66,14 @@ menu "TaiXia Matter Air Conditioner Configuration"
 
     menu "Enabled Matter Endpoints"
         # Each is a Bridged Node under the Aggregator (EP 1); the thermostat (冷氣) is always on.
+        # On boot the firmware probes the AC (TaiSEIA 0x00/0x07/0x08) and only exposes features
+        # supported by the connected unit; these Kconfig flags act as manual upper-bound masks.
+        # Vertical/horizontal swing are integrated into Thermostat/Fan FanControl Rocking.
         # Endpoint IDs are assigned in this order, so toggling one shifts the later IDs:
         # remove and re-pair the accessory after changing this list.
 
         config TAIXIA_EP_FAN
-            bool "Fan tile (風扇): fan speed; turning it on while off starts fan-only"
+            bool "Fan tile (風扇): fan speed & horizontal swing; turning on while off starts fan-only"
             default y
 
         config TAIXIA_EP_MODE_FAN_ONLY
@@ -95,14 +98,6 @@ menu "TaiXia Matter Air Conditioner Configuration"
 
         config TAIXIA_EP_FAULT
             bool "AC Fault contact sensor (冷氣異常, TaiSEIA error code 0x29)"
-            default y
-
-        config TAIXIA_EP_SWING_VERTICAL
-            bool "Vertical Swing Switch (上下擺風)"
-            default y
-
-        config TAIXIA_EP_SWING_HORIZONTAL
-            bool "Horizontal Swing Switch (左右擺風)"
             default y
 
         config TAIXIA_EP_ECO

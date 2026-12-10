@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "taixia_codec.h"
@@ -233,12 +234,123 @@ void test_parse_error_code() {
   assert(!unsupported.has_error_code);
 }
 
+std::vector<uint8_t> make_register_frame(uint16_t sa_id, const char *brand, const char *model,
+                                         const std::vector<std::array<uint8_t, 3>> &tuples) {
+  std::vector<uint8_t> frame = {
+      0x00, kSaIdAll, kServiceRegister, 0x04, 0x00, 0x00,
+      static_cast<uint8_t>((sa_id >> 8) & 0xFF), static_cast<uint8_t>(sa_id & 0xFF),
+  };
+  for (const char *p = brand; *p; ++p) frame.push_back(static_cast<uint8_t>(*p));
+  frame.push_back(0x00);
+  for (const char *p = model; *p; ++p) frame.push_back(static_cast<uint8_t>(*p));
+  frame.push_back(0x00);
+  for (const auto &t : tuples) {
+    frame.push_back(t[0]);
+    frame.push_back(t[1]);
+    frame.push_back(t[2]);
+  }
+  frame[0] = static_cast<uint8_t>(frame.size() + 1);
+  frame.push_back(calc_checksum(frame.data(), frame.size()));
+  return frame;
+}
+
+std::vector<uint8_t> make_services_frame(const std::vector<std::array<uint8_t, 3>> &tuples) {
+  std::vector<uint8_t> frame = {0x00, kSaIdAll, kServiceReadServices};
+  for (const auto &t : tuples) {
+    frame.push_back(t[0]);
+    frame.push_back(t[1]);
+    frame.push_back(t[2]);
+  }
+  frame[0] = static_cast<uint8_t>(frame.size() + 1);
+  frame.push_back(calc_checksum(frame.data(), frame.size()));
+  return frame;
+}
+
+void test_capabilities_parsing() {
+  // Verify 0x00 and 0x07 request frames
+  auto reg_req = build_register_frame();
+  assert(reg_req[1] == kSaIdAll && reg_req[2] == kServiceRegister);
+  assert(verify_frame(reg_req.data(), reg_req.size()));
+
+  auto svc_req = build_read_services_frame();
+  assert(svc_req[1] == kSaIdAll && svc_req[2] == kServiceReadServices);
+  assert(verify_frame(svc_req.data(), svc_req.size()));
+
+  // Cool-only Hitachi unit via 0x00 Register (no heat bit4, no auto bit3, no horizontal swing,
+  // no frost wash, custom temp bounds 16..30C)
+  auto reg = make_register_frame(
+      kSaIdClimate, "HITACHI", "RAS-22NK",
+      {
+          {static_cast<uint8_t>(kWriteBit | kSvcPower), 0x00, 0x01},
+          {static_cast<uint8_t>(kWriteBit | kSvcMode), 0x00, 0x07},  // cool|dry|fan_only
+          {static_cast<uint8_t>(kWriteBit | kSvcFanSpeed), 0x00, 0x1F},
+          {static_cast<uint8_t>(kWriteBit | kSvcTargetTemp), 16, 30},
+          {kSvcIndoorTemp, 0x00, 0x00},
+          {static_cast<uint8_t>(kWriteBit | kSvcSwingVertical), 0x00, 0x01},
+          {kSvcOutdoorTemp, 0x00, 0x00},
+          {kSvcErrorCode, 0x00, 0x00},
+          {static_cast<uint8_t>(kWriteBit | kSvcEco), 0x00, 0x01},
+          {kSvcFrostWash, 0xFF, 0xFF},  // unsupported sentinel
+      });
+
+  AirConditionerCapabilities caps{};
+  assert(parse_register_frame(reg.data(), reg.size(), caps));
+  assert(caps.detected && caps.from_service_list);
+  assert(std::strcmp(caps.brand, "HITACHI") == 0);
+  assert(std::strcmp(caps.model, "RAS-22NK") == 0);
+  assert(caps.mode_cool && caps.mode_dry && caps.mode_fan_only);
+  assert(!caps.mode_auto && !caps.mode_heat);
+  assert(caps.min_temp_c == 16 && caps.max_temp_c == 30);
+  assert(caps.fan_speed && caps.swing_vertical && !caps.swing_horizontal);
+  assert(!caps.indoor_humidity && caps.outdoor_temp && caps.error_code);
+  assert(caps.eco && !caps.boost && !caps.mildew_proof && !caps.frost_wash && !caps.beeper);
+  assert(caps.services_hex[0] != '\0');
+
+  // 0x08 status frame augments observed service (e.g. mildew_proof) without clobbering
+  // cool-only mode flags learned from 0x00.
+  auto st_frame = make_status_frame({
+      {kSvcPower, 0x00, 0x01},
+      {kSvcMildewProof, 0x00, 0x00},
+      {kSvcFrostWash, 0xFF, 0xFF},
+  });
+  assert(merge_capabilities_from_status_frame(st_frame.data(), st_frame.size(), caps));
+  assert(caps.mildew_proof && !caps.frost_wash);
+  assert(!caps.mode_heat && !caps.mode_auto);
+
+  // 0x07 Read Services frame for heat-pump unit with horizontal swing
+  auto svc = make_services_frame({
+      {static_cast<uint8_t>(kWriteBit | kSvcMode), 0x00, 0x1F},  // all 5 modes
+      {static_cast<uint8_t>(kWriteBit | kSvcSwingHorizontalLevel), 0x00, 0x05},
+      {static_cast<uint8_t>(kWriteBit | kSvcBeeper), 0x00, 0x01},
+  });
+  AirConditionerCapabilities caps2{};
+  assert(parse_services_frame(svc.data(), svc.size(), caps2));
+  assert(caps2.detected && caps2.from_service_list);
+  assert(caps2.mode_cool && caps2.mode_dry && caps2.mode_fan_only && caps2.mode_auto &&
+         caps2.mode_heat);
+  assert(!caps2.swing_vertical && caps2.swing_horizontal && caps2.beeper);
+
+  // Fallback: 0x08-only detection without prior 0x00/0x07 keeps safe mode defaults
+  AirConditionerCapabilities caps3{};
+  auto st_only = make_status_frame({
+      {kSvcPower, 0x00, 0x00},
+      {kSvcFanSpeed, 0x00, 0x02},
+      {kSvcIndoorHumidity, 0x00, 65},
+      {kSvcOutdoorTemp, 0xFF, 0xFF},  // unsupported
+  });
+  assert(merge_capabilities_from_status_frame(st_only.data(), st_only.size(), caps3));
+  assert(caps3.detected && !caps3.from_service_list);
+  assert(caps3.mode_cool && caps3.mode_heat && caps3.mode_auto);
+  assert(caps3.fan_speed && caps3.indoor_humidity && !caps3.outdoor_temp && !caps3.frost_wash);
+}
+
 int main() {
   test_short_frames();
   test_parse_full_status_and_reset();
   test_parse_rejects_invalid_and_unknown_only_frames();
   test_accumulator_resync_and_stale();
   test_parse_error_code();
+  test_capabilities_parsing();
   std::printf("All taixia_codec unit tests PASSED.\n");
   return 0;
 }

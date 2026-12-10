@@ -28,12 +28,15 @@ inline uart_port_t configured_port() {
 
 }  // namespace
 
-esp_err_t TaiXiaUart::start(StateCallback on_state) {
-  on_state_ = std::move(on_state);
-  state_mutex_ = xSemaphoreCreateMutex();
-  cmd_queue_ = xQueueCreate(kCmdQueueDepth, sizeof(Command));
-  if (!state_mutex_ || !cmd_queue_) {
-    return ESP_ERR_NO_MEM;
+esp_err_t TaiXiaUart::ensure_uart_ready() {
+  if (!state_mutex_) {
+    state_mutex_ = xSemaphoreCreateMutex();
+    if (!state_mutex_) {
+      return ESP_ERR_NO_MEM;
+    }
+  }
+  if (uart_ready_) {
+    return ESP_OK;
   }
 
   uart_config_t cfg = {};
@@ -60,6 +63,171 @@ esp_err_t TaiXiaUart::start(StateCallback on_state) {
   if (err != ESP_OK) {
     ESP_LOGE(kTag, "uart_set_pin failed: %s", esp_err_to_name(err));
     return err;
+  }
+  uart_ready_ = true;
+  return ESP_OK;
+}
+
+void TaiXiaUart::send_raw_frame(const ShortFrame &frame) {
+  const uart_port_t port = configured_port();
+  uart_write_bytes(port, reinterpret_cast<const char *>(frame.data()), frame.size());
+  uart_wait_tx_done(port, pdMS_TO_TICKS(50));
+}
+
+bool TaiXiaUart::probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilities &out_caps) {
+  if (ensure_uart_ready() != ESP_OK) {
+    return false;
+  }
+
+  const uart_port_t port = configured_port();
+  const uint32_t deadline_start = now_ms();
+  out_caps = AirConditionerCapabilities::empty();
+
+  auto wait_frames = [&](uint32_t step_ms, auto on_frame) {
+    const uint32_t step_start = now_ms();
+    uint8_t buf[64];
+    std::vector<uint8_t> frame;
+    while (now_ms() - step_start < step_ms && now_ms() - deadline_start < timeout_ms) {
+      const uint32_t ts = now_ms();
+      while (true) {
+        const int n = uart_read_bytes(port, buf, sizeof(buf), 0);
+        if (n <= 0) {
+          break;
+        }
+        for (int i = 0; i < n; ++i) {
+          accumulator_.push_byte(buf[i], ts);
+        }
+      }
+      while (accumulator_.pop_frame(frame, ts)) {
+        if (on_frame(frame, ts)) {
+          return true;
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return false;
+  };
+
+  // Drain any stale boot noise before probing.
+  uart_flush_input(port);
+  accumulator_.clear();
+
+  for (int round = 0; round < 2 && now_ms() - deadline_start < timeout_ms; ++round) {
+    // Step 1: 0x00 SA Register (brand + model + service list)
+    if (!out_caps.from_service_list) {
+      ESP_LOGI(kTag, "Probing AC via TaiSEIA 0x00 Register (round %d)...", round + 1);
+      send_raw_frame(build_register_frame());
+      wait_frames(1000, [&](const std::vector<uint8_t> &frame, uint32_t ts) {
+        if (parse_register_frame(frame.data(), frame.size(), out_caps)) {
+          ESP_LOGI(kTag, "0x00 Register parsed: brand='%s' model='%s' services=[%s]",
+                   out_caps.brand, out_caps.model, out_caps.services_hex);
+          return true;
+        }
+        if (frame.size() > kMinFrameLength && frame[1] == kSaIdAll &&
+            frame[2] == kServiceRegister) {
+          ESP_LOGW(kTag, "0x00 Register frame unparsed (len=%u, hex=[%s])",
+                   static_cast<unsigned>(frame.size()), out_caps.services_hex);
+          return true;
+        }
+        if (frame.size() > kMinFrameLength && frame[1] == kSaIdClimate &&
+            frame[2] == kServiceReadStatus) {
+          handle_status_frame(frame, ts);
+          merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
+        }
+        return false;
+      });
+    }
+
+    // Step 2: 0x07 Read Services fallback if 0x00 did not yield service tuples
+    if (!out_caps.from_service_list && now_ms() - deadline_start < timeout_ms) {
+      ESP_LOGI(kTag, "Probing AC via TaiSEIA 0x07 Read Services (round %d)...", round + 1);
+      send_raw_frame(build_read_services_frame());
+      wait_frames(1000, [&](const std::vector<uint8_t> &frame, uint32_t ts) {
+        if (parse_services_frame(frame.data(), frame.size(), out_caps)) {
+          ESP_LOGI(kTag, "0x07 Services parsed: services=[%s]", out_caps.services_hex);
+          return true;
+        }
+        if (frame.size() > kMinFrameLength && frame[1] == kSaIdAll &&
+            frame[2] == kServiceReadServices) {
+          ESP_LOGW(kTag, "0x07 Services frame unparsed (len=%u, hex=[%s])",
+                   static_cast<unsigned>(frame.size()), out_caps.services_hex);
+          return true;
+        }
+        if (frame.size() > kMinFrameLength && frame[1] == kSaIdClimate &&
+            frame[2] == kServiceReadStatus) {
+          handle_status_frame(frame, ts);
+          merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
+        }
+        return false;
+      });
+    }
+
+    // Step 3: 0x08 Full Status (initial state + augments/fallback capabilities)
+    if (now_ms() - deadline_start < timeout_ms) {
+      send_raw_frame(build_read_status_frame());
+      const bool got_status =
+          wait_frames(1000, [&](const std::vector<uint8_t> &frame, uint32_t ts) {
+            if (frame.size() > kMinFrameLength && frame[1] == kSaIdClimate &&
+                frame[2] == kServiceReadStatus) {
+              handle_status_frame(frame, ts);
+              merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
+              return true;
+            }
+            return false;
+          });
+      if (out_caps.detected && (out_caps.from_service_list || got_status)) {
+        break;
+      }
+    }
+  }
+
+  if (out_caps.detected) {
+    ESP_LOGI(kTag,
+             "AC capabilities detected (src=%s, modes=C%d/D%d/F%d/A%d/H%d, temp=%d..%dC, "
+             "fan=%d, swingV=%d, swingH=%d, hum=%d, outT=%d, err=%d, eco=%d, boost=%d, "
+             "mildew=%d, frost=%d, beep=%d)",
+             out_caps.from_service_list ? "0x00/0x07" : "0x08", out_caps.mode_cool,
+             out_caps.mode_dry, out_caps.mode_fan_only, out_caps.mode_auto, out_caps.mode_heat,
+             static_cast<int>(out_caps.min_temp_c), static_cast<int>(out_caps.max_temp_c),
+             out_caps.fan_speed, out_caps.swing_vertical, out_caps.swing_horizontal,
+             out_caps.indoor_humidity, out_caps.outdoor_temp, out_caps.error_code, out_caps.eco,
+             out_caps.boost, out_caps.mildew_proof, out_caps.frost_wash, out_caps.beeper);
+  } else {
+    ESP_LOGW(kTag, "No TaiSEIA response within %lu ms; will use cached/default capabilities",
+             static_cast<unsigned long>(timeout_ms));
+  }
+  return out_caps.detected;
+}
+
+void TaiXiaUart::set_capabilities(const AirConditionerCapabilities &caps) {
+  if (state_mutex_ && xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    caps_ = caps;
+    xSemaphoreGive(state_mutex_);
+  } else {
+    caps_ = caps;
+  }
+}
+
+AirConditionerCapabilities TaiXiaUart::get_capabilities() const {
+  AirConditionerCapabilities copy{};
+  if (state_mutex_ && xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    copy = caps_;
+    xSemaphoreGive(state_mutex_);
+  } else {
+    copy = caps_;
+  }
+  return copy;
+}
+
+esp_err_t TaiXiaUart::start(StateCallback on_state) {
+  on_state_ = std::move(on_state);
+  esp_err_t err = ensure_uart_ready();
+  if (err != ESP_OK) {
+    return err;
+  }
+  cmd_queue_ = xQueueCreate(kCmdQueueDepth, sizeof(Command));
+  if (!cmd_queue_) {
+    return ESP_ERR_NO_MEM;
   }
 
   BaseType_t ok = xTaskCreate(task_entry, "taixia_uart", 4096, this, 5, nullptr);

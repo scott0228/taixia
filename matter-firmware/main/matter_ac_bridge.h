@@ -15,18 +15,21 @@ class TaiXiaUart;
 // Maps Hitachi TaiSEIA AC state/commands onto Matter endpoints, exposed as a
 // Matter Bridge so controllers (Apple Home, etc.) pick up each endpoint's name
 // from BridgedDeviceBasicInformation.NodeLabel. EP 1 is the Aggregator; every
-// AC function below is a Bridged Node under it (optional ones via Kconfig):
-//   冷氣      Thermostat (0x0301)            power, cool/heat/auto, setpoint, room temp
-//   風扇      Fan (0x002B)                   fan speed; turning it on while off -> fan-only
+// AC function below is a Bridged Node under it (auto-filtered by detected AC
+// capabilities and Kconfig):
+//   冷氣      Thermostat (0x0301) [+ FanControl RockUpDown for vertical swing]
+//   風扇      Fan (0x002B) [FanControl + RockLeftRight (or RockUpDown fallback)]
 //   送風／除濕／自動  On/Off Plug-in Unit (0x010A)  modes Apple Home's dial cannot select
 //   室內濕度  Humidity Sensor (0x0307)
 //   室外溫度  Temperature Sensor (0x0302)
 //   冷氣異常  Contact Sensor (0x0015)        open = AC reports a non-zero error code
-//   上下擺風／左右擺風／節電模式／速冷模式／機體防霉／凍結洗淨／蜂鳴器
+//   節電模式／速冷模式／機體防霉／凍結洗淨／蜂鳴器
 //             On/Off Plug-in Unit (0x010A)
 class MatterAcBridge {
  public:
-  esp_err_t init(esp_matter::node_t *node, TaiXiaUart *uart);
+  esp_err_t init(esp_matter::node_t *node,
+                 TaiXiaUart *uart,
+                 const AirConditionerCapabilities &caps = AirConditionerCapabilities::all_enabled());
 
   // Invoked by esp_matter attribute callback (runs on CHIP thread).
   esp_err_t on_attribute_update(esp_matter::attribute::callback_type_t type,
@@ -45,12 +48,16 @@ class MatterAcBridge {
   void schedule_deferred_sync(uint32_t delay_ms);
   static void on_deferred_sync_timer(chip::System::Layer *layer, void *ctx);
   void sync_fan_control(const AirConditionerState &state);
+  void sync_fan_endpoint(uint16_t ep, uint8_t rock_mask, const AirConditionerState &state);
   void sync_measured_humidity(uint16_t humidity_pct);
   void sync_measured_outdoor_temp(int16_t temp_c);
   void sync_fault(bool fault);
+  void handle_fan_control_update(uint16_t ep, uint32_t attribute_id,
+                                 const esp_matter_attr_val_t *val);
   void handle_mode_switch(uint16_t ep, bool on, AcMode target);
   void restore_mode_switch_async(uint16_t ep, AcMode target);
   void handle_fan_speed(FanSpeed speed);
+  int16_t clamp_temp_c(int16_t temp_c) const;
   void current_effective_power_mode(bool &power, AcMode &mode) const;
   void set_expected_power_mode(bool power, AcMode mode);
   void mark_matter_write();
@@ -68,17 +75,19 @@ class MatterAcBridge {
 
   TaiXiaUart *uart_ = nullptr;
   esp_matter::endpoint_t *aggregator_ = nullptr;
+  AirConditionerCapabilities caps_ = AirConditionerCapabilities::all_enabled();
 
   uint16_t ep_thermostat_ = 0;
+  bool thermostat_has_fan_ = false;
+  uint8_t thermostat_rock_mask_ = 0;
   uint16_t ep_fan_ = 0;
+  uint8_t fan_rock_mask_ = 0;
   uint16_t ep_mode_fan_only_ = 0;
   uint16_t ep_mode_dry_ = 0;
   uint16_t ep_mode_auto_ = 0;
   uint16_t ep_fault_ = 0;
   uint16_t ep_humidity_ = 0;
   uint16_t ep_outdoor_temp_ = 0;
-  uint16_t ep_swing_vertical_ = 0;
-  uint16_t ep_swing_horizontal_ = 0;
   uint16_t ep_eco_ = 0;
   uint16_t ep_boost_ = 0;
   uint16_t ep_mildew_proof_ = 0;

@@ -12,6 +12,8 @@ constexpr uint8_t kWriteBit = 0x80;
 constexpr uint8_t kSaIdAll = 0x00;
 constexpr uint8_t kSaIdClimate = 0x01;
 
+constexpr uint8_t kServiceRegister = 0x00;
+constexpr uint8_t kServiceReadServices = 0x07;
 constexpr uint8_t kServiceReadStatus = 0x08;
 
 constexpr uint8_t kSvcPower = 0x00;
@@ -83,10 +85,50 @@ struct AirConditionerState {
   bool has_error_code = false;
 };
 
+struct AirConditionerCapabilities {
+  bool detected = false;
+  bool from_service_list = false;  // true when populated from 0x00 or 0x07
+
+  bool mode_cool = true;
+  bool mode_dry = true;
+  bool mode_fan_only = true;
+  bool mode_auto = true;
+  bool mode_heat = true;
+
+  int16_t min_temp_c = 16;
+  int16_t max_temp_c = 32;
+
+  bool fan_speed = true;
+  bool swing_vertical = true;
+  bool swing_horizontal = true;
+  bool indoor_humidity = true;
+  bool outdoor_temp = true;
+  bool error_code = true;
+  bool eco = true;
+  bool boost = true;
+  bool mildew_proof = true;
+  bool frost_wash = true;
+  bool beeper = true;
+
+  char brand[24] = {};
+  char model[24] = {};
+  char services_hex[192] = {};
+
+  static AirConditionerCapabilities all_enabled();
+  static AirConditionerCapabilities empty();
+  bool equal_features(const AirConditionerCapabilities &other) const;
+};
+
 using ShortFrame = std::array<uint8_t, 6>;
 
 // XOR checksum over data[0..len-1]
 uint8_t calc_checksum(const uint8_t *data, size_t len);
+
+// Build 6-byte SA register request (SA_ID_ALL, 0x00, 0xFFFF)
+ShortFrame build_register_frame();
+
+// Build 6-byte request for supported service list (SA_ID_ALL, 0x07, 0xFFFF)
+ShortFrame build_read_services_frame();
 
 // Build 6-byte request for full appliance status (SA_ID_ALL, 0x08, 0xFFFF)
 ShortFrame build_read_status_frame();
@@ -107,6 +149,21 @@ bool is_ack_frame_for(const uint8_t *frame, size_t len, uint8_t expected_cmd);
 // Parse a verified full-status response frame (len > 6) into AirConditionerState.
 // Returns true if frame was a valid full-status payload and updated state.
 bool parse_status_frame(const uint8_t *frame, size_t len, AirConditionerState &state);
+
+// Parse a TaiSEIA 0x00 (SA Register) response into AirConditionerCapabilities.
+// Returns true if frame was a valid climate register response with service tuples.
+bool parse_register_frame(const uint8_t *frame, size_t len, AirConditionerCapabilities &caps);
+
+// Parse a TaiSEIA 0x07 (Read Services) response into AirConditionerCapabilities.
+// Returns true if frame was a valid service-list response with service tuples.
+bool parse_services_frame(const uint8_t *frame, size_t len, AirConditionerCapabilities &caps);
+
+// Infer or augment AirConditionerCapabilities from a verified 0x08 full-status frame.
+// When `caps.from_service_list` is already true, only enables additional observed
+// services without overwriting mode flags; otherwise initializes capabilities from
+// the observed non-0xFFFF tuples while keeping safe mode defaults.
+bool merge_capabilities_from_status_frame(const uint8_t *frame, size_t len,
+                                          AirConditionerCapabilities &caps);
 
 // Non-blocking byte stream accumulator & frame resynchroniser.
 // Mirrors the field-tested receiver in components/taixia/taixia.cpp.

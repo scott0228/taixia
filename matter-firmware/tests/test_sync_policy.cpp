@@ -79,19 +79,20 @@ void test_status_poll_gate() {
 
 }  // namespace
 
-void test_mode_switch_action() {
-  // ON while off, or in another mode: power on into the switch's mode.
-  assert(mode_switch_action(true, false, AcMode::kCool, AcMode::kDry) ==
-         ModeSwitchAction::kPowerOnWithMode);
-  assert(mode_switch_action(true, true, AcMode::kCool, AcMode::kFanOnly) ==
-         ModeSwitchAction::kPowerOnWithMode);
+void test_mode_switch_next_mode() {
+  // ON while off, or in another mode: power on into the switch's target mode.
+  assert(mode_switch_next_mode(true, false, AcMode::kCool, AcMode::kDry) == AcMode::kDry);
+  assert(mode_switch_next_mode(true, true, AcMode::kCool, AcMode::kFanOnly) == AcMode::kFanOnly);
   // ON while already running in that mode: nothing to send.
-  assert(mode_switch_action(true, true, AcMode::kAuto, AcMode::kAuto) == ModeSwitchAction::kIgnore);
-  // OFF while running in that mode: turn the AC off.
-  assert(mode_switch_action(false, true, AcMode::kDry, AcMode::kDry) == ModeSwitchAction::kPowerOff);
-  // OFF while in another mode or already off: ignore; the next sync restores the real state.
-  assert(mode_switch_action(false, true, AcMode::kCool, AcMode::kDry) == ModeSwitchAction::kIgnore);
-  assert(mode_switch_action(false, false, AcMode::kDry, AcMode::kDry) == ModeSwitchAction::kIgnore);
+  assert(!mode_switch_next_mode(true, true, AcMode::kAuto, AcMode::kAuto).has_value());
+  // OFF while running in that mode: never powers off.
+  // FanOnly / Auto -> Cool; Dry -> FanOnly.
+  assert(mode_switch_next_mode(false, true, AcMode::kFanOnly, AcMode::kFanOnly) == AcMode::kCool);
+  assert(mode_switch_next_mode(false, true, AcMode::kAuto, AcMode::kAuto) == AcMode::kCool);
+  assert(mode_switch_next_mode(false, true, AcMode::kDry, AcMode::kDry) == AcMode::kFanOnly);
+  // OFF while in another mode or already off: ignore; UI restores real state.
+  assert(!mode_switch_next_mode(false, true, AcMode::kCool, AcMode::kDry).has_value());
+  assert(!mode_switch_next_mode(false, false, AcMode::kDry, AcMode::kDry).has_value());
 }
 
 void test_mode_switch_is_on() {
@@ -106,7 +107,7 @@ int main() {
   test_matter_sync_policy_survives_timer_wraparound();
   test_setpoint_deduplicator();
   test_status_poll_gate();
-  test_mode_switch_action();
+  test_mode_switch_next_mode();
   test_mode_switch_is_on();
   std::printf("All sync_policy unit tests PASSED.\n");
   return 0;

@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cstring>
 
 #include <app/server/CommissioningWindowManager.h>
 #include <app/server/Server.h>
@@ -10,6 +11,7 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <nvs.h>
 #include <nvs_flash.h>
 #include <platform/CHIPDeviceLayer.h>
 
@@ -24,6 +26,90 @@ namespace {
 
 constexpr const char *kTag = "taixia.main";
 constexpr uint16_t kCommissioningTimeoutSec = 900;  // 15 min, the Matter default window
+constexpr uint32_t kCapabilityProbeTimeoutMs = 5000;
+constexpr const char *kCapNvsNamespace = "taixia_cap";
+constexpr const char *kCapNvsKey = "caps_v1";
+constexpr uint32_t kCapBlobMagic = 0x54584331u;  // "TXC1"
+
+struct StoredCapabilities {
+  uint32_t magic;
+  uint8_t flags1;
+  uint8_t flags2;
+  uint8_t flags3;
+  uint8_t reserved;
+  int16_t min_temp_c;
+  int16_t max_temp_c;
+};
+
+StoredCapabilities pack_capabilities(const taixia::AirConditionerCapabilities &c) {
+  StoredCapabilities s{};
+  s.magic = kCapBlobMagic;
+  s.flags1 = (c.detected ? (1u << 0) : 0) | (c.from_service_list ? (1u << 1) : 0) |
+             (c.mode_cool ? (1u << 2) : 0) | (c.mode_dry ? (1u << 3) : 0) |
+             (c.mode_fan_only ? (1u << 4) : 0) | (c.mode_auto ? (1u << 5) : 0) |
+             (c.mode_heat ? (1u << 6) : 0) | (c.fan_speed ? (1u << 7) : 0);
+  s.flags2 = (c.swing_vertical ? (1u << 0) : 0) | (c.swing_horizontal ? (1u << 1) : 0) |
+             (c.indoor_humidity ? (1u << 2) : 0) | (c.outdoor_temp ? (1u << 3) : 0) |
+             (c.error_code ? (1u << 4) : 0) | (c.eco ? (1u << 5) : 0) |
+             (c.boost ? (1u << 6) : 0) | (c.mildew_proof ? (1u << 7) : 0);
+  s.flags3 = (c.frost_wash ? (1u << 0) : 0) | (c.beeper ? (1u << 1) : 0);
+  s.min_temp_c = c.min_temp_c;
+  s.max_temp_c = c.max_temp_c;
+  return s;
+}
+
+taixia::AirConditionerCapabilities unpack_capabilities(const StoredCapabilities &s) {
+  auto c = taixia::AirConditionerCapabilities::empty();
+  c.detected = (s.flags1 & (1u << 0)) != 0;
+  c.from_service_list = (s.flags1 & (1u << 1)) != 0;
+  c.mode_cool = (s.flags1 & (1u << 2)) != 0;
+  c.mode_dry = (s.flags1 & (1u << 3)) != 0;
+  c.mode_fan_only = (s.flags1 & (1u << 4)) != 0;
+  c.mode_auto = (s.flags1 & (1u << 5)) != 0;
+  c.mode_heat = (s.flags1 & (1u << 6)) != 0;
+  c.fan_speed = (s.flags1 & (1u << 7)) != 0;
+  c.swing_vertical = (s.flags2 & (1u << 0)) != 0;
+  c.swing_horizontal = (s.flags2 & (1u << 1)) != 0;
+  c.indoor_humidity = (s.flags2 & (1u << 2)) != 0;
+  c.outdoor_temp = (s.flags2 & (1u << 3)) != 0;
+  c.error_code = (s.flags2 & (1u << 4)) != 0;
+  c.eco = (s.flags2 & (1u << 5)) != 0;
+  c.boost = (s.flags2 & (1u << 6)) != 0;
+  c.mildew_proof = (s.flags2 & (1u << 7)) != 0;
+  c.frost_wash = (s.flags3 & (1u << 0)) != 0;
+  c.beeper = (s.flags3 & (1u << 1)) != 0;
+  c.min_temp_c = (s.min_temp_c >= 10 && s.min_temp_c <= 30) ? s.min_temp_c : 16;
+  c.max_temp_c = (s.max_temp_c > c.min_temp_c && s.max_temp_c <= 35) ? s.max_temp_c : 32;
+  return c;
+}
+
+bool load_cached_capabilities(taixia::AirConditionerCapabilities &out) {
+  nvs_handle_t h = 0;
+  if (nvs_open(kCapNvsNamespace, NVS_READONLY, &h) != ESP_OK) {
+    return false;
+  }
+  StoredCapabilities blob{};
+  size_t len = sizeof(blob);
+  const esp_err_t err = nvs_get_blob(h, kCapNvsKey, &blob, &len);
+  nvs_close(h);
+  if (err != ESP_OK || len != sizeof(blob) || blob.magic != kCapBlobMagic) {
+    return false;
+  }
+  out = unpack_capabilities(blob);
+  return out.detected;
+}
+
+void save_cached_capabilities(const taixia::AirConditionerCapabilities &caps) {
+  nvs_handle_t h = 0;
+  if (nvs_open(kCapNvsNamespace, NVS_READWRITE, &h) != ESP_OK) {
+    return;
+  }
+  const StoredCapabilities blob = pack_capabilities(caps);
+  if (nvs_set_blob(h, kCapNvsKey, &blob, sizeof(blob)) == ESP_OK) {
+    nvs_commit(h);
+  }
+  nvs_close(h);
+}
 
 taixia::TaiXiaUart g_uart;
 taixia::MatterAcBridge g_bridge;
@@ -189,6 +275,33 @@ extern "C" void app_main() {
   ESP_ERROR_CHECK(
       esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_ip_event_handler, nullptr));
 
+  // Probe connected AC via TaiSEIA 0x00/0x07/0x08 before creating Matter endpoints
+  // so unsupported modes and functions are automatically omitted. Fall back to NVS
+  // cache (keeps endpoint IDs stable across reboots) or all-enabled defaults.
+  taixia::AirConditionerCapabilities cached_caps{};
+  const bool has_cached = load_cached_capabilities(cached_caps);
+  taixia::AirConditionerCapabilities probed_caps{};
+  taixia::AirConditionerCapabilities effective_caps =
+      taixia::AirConditionerCapabilities::all_enabled();
+
+  if (g_uart.probe_capabilities(kCapabilityProbeTimeoutMs, probed_caps)) {
+    effective_caps = probed_caps;
+    if (!has_cached || !cached_caps.equal_features(probed_caps)) {
+      save_cached_capabilities(probed_caps);
+      ESP_LOGI(kTag, "Saved updated AC capabilities to NVS");
+    }
+  } else if (has_cached) {
+    effective_caps = cached_caps;
+    std::memcpy(effective_caps.brand, probed_caps.brand, sizeof(effective_caps.brand));
+    std::memcpy(effective_caps.model, probed_caps.model, sizeof(effective_caps.model));
+    std::memcpy(effective_caps.services_hex, probed_caps.services_hex,
+                sizeof(effective_caps.services_hex));
+    ESP_LOGI(kTag, "Loaded cached AC capabilities from NVS");
+  } else {
+    ESP_LOGI(kTag, "Using default all-enabled AC capabilities");
+  }
+  g_uart.set_capabilities(effective_caps);
+
   // Create Matter node (Endpoint 0) & register Hitachi AC bridge endpoints.
   node::config_t node_config;
   node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);
@@ -197,7 +310,7 @@ extern "C" void app_main() {
     abort();
   }
 
-  ESP_ERROR_CHECK(g_bridge.init(node, &g_uart));
+  ESP_ERROR_CHECK(g_bridge.init(node, &g_uart, effective_caps));
 
   // Start Matter stack before starting UART polling so ScheduleLambda is ready.
   err = esp_matter::start(app_event_cb);
@@ -216,6 +329,10 @@ extern "C" void app_main() {
   ESP_ERROR_CHECK(g_uart.start([](const taixia::AirConditionerState &st) {
     g_bridge.notify_ac_state(st);
   }));
+  const taixia::AirConditionerState initial_state = g_uart.get_state();
+  if (initial_state.valid) {
+    g_bridge.notify_ac_state(initial_state);
+  }
 
   ESP_LOGI(kTag, "TaiXia Matter firmware started (free heap: %lu)",
            static_cast<unsigned long>(esp_get_free_heap_size()));
