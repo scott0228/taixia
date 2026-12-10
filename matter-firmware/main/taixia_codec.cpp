@@ -256,8 +256,10 @@ bool parse_status_frame(const uint8_t *frame, size_t len, AirConditionerState &s
   if (!verify_frame(frame, len) || len <= kMinFrameLength) {
     return false;
   }
-  // Full status frame from climate unit: [len, SA_ID=0x01, 0x08, (svc, hi, lo)*N, xor]
-  if (frame[1] != kSaIdClimate || frame[2] != kServiceReadStatus || ((len - 4) % 3) != 0) {
+  // Full status frame from climate unit: [len, SA_ID=0x00|0x01, 0x08, (svc, hi, lo)*N, xor].
+  // Queries use SA_ID_ALL (0x00), so Hitachi units echo 0x00 in the response header.
+  if ((frame[1] != kSaIdAll && frame[1] != kSaIdClimate) || frame[2] != kServiceReadStatus ||
+      ((len - 4) % 3) != 0) {
     return false;
   }
 
@@ -536,7 +538,8 @@ bool merge_capabilities_from_status_frame(const uint8_t *frame, size_t len,
   if (!verify_frame(frame, len) || len <= kMinFrameLength) {
     return false;
   }
-  if (frame[1] != kSaIdClimate || frame[2] != kServiceReadStatus || ((len - 4) % 3) != 0) {
+  if ((frame[1] != kSaIdAll && frame[1] != kSaIdClimate) || frame[2] != kServiceReadStatus ||
+      ((len - 4) % 3) != 0) {
     return false;
   }
 

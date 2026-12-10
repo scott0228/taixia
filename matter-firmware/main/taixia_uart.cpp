@@ -26,6 +26,12 @@ inline uart_port_t configured_port() {
   return static_cast<uart_port_t>(CONFIG_TAIXIA_UART_PORT);
 }
 
+inline bool is_status_frame_header(const std::vector<uint8_t> &frame) {
+  return frame.size() > kMinFrameLength &&
+         (frame[1] == kSaIdAll || frame[1] == kSaIdClimate) &&
+         frame[2] == kServiceReadStatus;
+}
+
 }  // namespace
 
 esp_err_t TaiXiaUart::ensure_uart_ready() {
@@ -129,8 +135,7 @@ bool TaiXiaUart::probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilit
                    static_cast<unsigned>(frame.size()), out_caps.services_hex);
           return true;
         }
-        if (frame.size() > kMinFrameLength && frame[1] == kSaIdClimate &&
-            frame[2] == kServiceReadStatus) {
+        if (is_status_frame_header(frame)) {
           handle_status_frame(frame, ts);
           merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
         }
@@ -153,8 +158,7 @@ bool TaiXiaUart::probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilit
                    static_cast<unsigned>(frame.size()), out_caps.services_hex);
           return true;
         }
-        if (frame.size() > kMinFrameLength && frame[1] == kSaIdClimate &&
-            frame[2] == kServiceReadStatus) {
+        if (is_status_frame_header(frame)) {
           handle_status_frame(frame, ts);
           merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
         }
@@ -167,8 +171,7 @@ bool TaiXiaUart::probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilit
       send_raw_frame(build_read_status_frame());
       const bool got_status =
           wait_frames(1000, [&](const std::vector<uint8_t> &frame, uint32_t ts) {
-            if (frame.size() > kMinFrameLength && frame[1] == kSaIdClimate &&
-                frame[2] == kServiceReadStatus) {
+            if (is_status_frame_header(frame)) {
               handle_status_frame(frame, ts);
               merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
               return true;
@@ -316,8 +319,18 @@ AirConditionerState TaiXiaUart::get_state(uint32_t *age_ms) const {
   return copy;
 }
 
+TaiXiaUart::Diag TaiXiaUart::get_diag() const {
+  Diag copy{};
+  if (state_mutex_ && xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    copy = diag_;
+    xSemaphoreGive(state_mutex_);
+  }
+  return copy;
+}
+
 bool TaiXiaUart::send_write_and_wait_ack(const ShortFrame &frame) {
   const uart_port_t port = configured_port();
+  bool acked = false;
 
   for (int attempt = 1; attempt <= kMaxWriteAttempts; ++attempt) {
     // Never transmit while a status response is still arriving: the AC may drop
@@ -340,15 +353,31 @@ bool TaiXiaUart::send_write_and_wait_ack(const ShortFrame &frame) {
     const uint32_t start = now_ms();
     while (now_ms() - start < static_cast<uint32_t>(CONFIG_TAIXIA_CMD_TIMEOUT_MS)) {
       if (pump_rx(frame[2], true)) {
-        return true;
+        acked = true;
+        break;
       }
       vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (acked) {
+      break;
     }
     ESP_LOGW(kTag, "Command ACK timeout (try %d/%d) for %02X %02X (%u bytes buffered)", attempt,
              kMaxWriteAttempts, frame[2], frame[4],
              static_cast<unsigned>(accumulator_.buffered_bytes()));
   }
-  return false;
+
+  if (state_mutex_ && xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    std::memcpy(diag_.last_tx, frame.data(), sizeof(diag_.last_tx));
+    diag_.has_last_tx = true;
+    diag_.last_tx_acked = acked;
+    if (acked) {
+      ++diag_.tx_ok;
+    } else {
+      ++diag_.tx_timeout;
+    }
+    xSemaphoreGive(state_mutex_);
+  }
+  return acked;
 }
 
 void TaiXiaUart::send_read_status() {
@@ -414,6 +443,9 @@ void TaiXiaUart::handle_status_frame(const std::vector<uint8_t> &frame, uint32_t
   }
   if (updated && on_state_) {
     on_state_(next_state);
+  } else if (!updated && frame.size() >= 3) {
+    ESP_LOGW(kTag, "Unparsed long frame: len=%u sa=0x%02X svc=0x%02X",
+             static_cast<unsigned>(frame.size()), frame[1], frame[2]);
   }
 }
 

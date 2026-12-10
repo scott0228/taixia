@@ -170,13 +170,16 @@ uint16_t MatterAcBridge::create_switch_endpoint(node_t *node, const char *unique
     return 0;
   }
   cluster_t *identify = cluster::identify::create(ep, &cfg.identify, CLUSTER_FLAG_SERVER);
-  // cluster::on_off::create() already registers Off, On, and Toggle commands.
+  // esp_matter compiles data_model/legacy/esp_matter_cluster.cpp, whose on_off::create()
+  // only registers Off — On and Toggle must be added explicitly or switches cannot turn on.
   cluster_t *on_off = cluster::on_off::create(ep, &cfg.on_off, CLUSTER_FLAG_SERVER);
   if (!identify || !on_off) {
     ESP_LOGE(kTag, "Failed to create On/Off clusters on bridged node: %s", unique_id);
     endpoint::destroy(node, ep);
     return 0;
   }
+  cluster::on_off::command::create_on(on_off);
+  cluster::on_off::command::create_toggle(on_off);
   const uint16_t id = endpoint::get_id(ep);
   ESP_LOGI(kTag, "Created bridged switch endpoint #%u (%s)", id, unique_id);
   return id;
@@ -429,6 +432,12 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
     return ESP_OK;
   }
 
+  diag_last_ep_ = endpoint_id;
+  diag_last_cluster_ = cluster_id;
+  diag_last_attr_ = attribute_id;
+  diag_last_val_ = val->val.u32;
+  diag_cb_count_ = diag_cb_count_ + 1;
+
   if (endpoint_id == ep_thermostat_) {
     if (cluster_id == Thermostat::Id) {
       if (attribute_id == Thermostat::Attributes::SystemMode::Id) {
@@ -594,6 +603,26 @@ void MatterAcBridge::notify_ac_state(const AirConditionerState &state) {
       this->apply_state_on_chip_thread(this->uart_->get_state());
     }
   });
+}
+
+MatterAcBridge::Diag MatterAcBridge::get_diag() const {
+  Diag d{};
+  d.cb_count = diag_cb_count_;
+  d.last_ep = diag_last_ep_;
+  d.last_cluster = diag_last_cluster_;
+  d.last_attr = diag_last_attr_;
+  d.last_val = diag_last_val_;
+  d.ep_thermostat = ep_thermostat_;
+  d.ep_fan = ep_fan_;
+  d.ep_mode_fan = ep_mode_fan_only_;
+  d.ep_mode_dry = ep_mode_dry_;
+  d.ep_mode_auto = ep_mode_auto_;
+  d.ep_eco = ep_eco_;
+  d.ep_boost = ep_boost_;
+  d.ep_mildew = ep_mildew_proof_;
+  d.ep_frost_wash = ep_frost_wash_;
+  d.ep_beeper = ep_beeper_;
+  return d;
 }
 
 void MatterAcBridge::current_effective_power_mode(bool &power, AcMode &mode) const {

@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "matter_ac_bridge.h"
 #include "sdkconfig.h"
 #include "taixia_uart.h"
 
@@ -29,6 +30,7 @@ constexpr const char *kDefaultOtaToken = "taixia-ota-change-me";
 std::mutex g_ota_mutex;
 httpd_handle_t g_server = nullptr;
 const TaiXiaUart *g_uart = nullptr;
+const MatterAcBridge *g_bridge = nullptr;
 esp_timer_handle_t g_confirm_timer = nullptr;
 bool g_confirm_scheduled = false;
 esp_timer_handle_t g_reboot_timer = nullptr;
@@ -123,10 +125,23 @@ esp_err_t status_get_handler(httpd_req_t *req) {
 
   AirConditionerState st{};
   AirConditionerCapabilities caps{};
+  TaiXiaUart::Diag udiag{};
+  MatterAcBridge::Diag bdiag{};
   uint32_t age_ms = 0;
   if (g_uart) {
     st = g_uart->get_state(&age_ms);
     caps = g_uart->get_capabilities();
+    udiag = g_uart->get_diag();
+  }
+  if (g_bridge) {
+    bdiag = g_bridge->get_diag();
+  }
+
+  char last_tx_hex[24] = "";
+  if (udiag.has_last_tx) {
+    std::snprintf(last_tx_hex, sizeof(last_tx_hex), "%02X %02X %02X %02X %02X %02X",
+                  udiag.last_tx[0], udiag.last_tx[1], udiag.last_tx[2], udiag.last_tx[3],
+                  udiag.last_tx[4], udiag.last_tx[5]);
   }
 
   char brand_safe[24];
@@ -162,12 +177,16 @@ esp_err_t status_get_handler(httpd_req_t *req) {
     std::strcpy(error_code_str, "null");
   }
 
-  char resp[1280];
+  char resp[1600];
   const int n = std::snprintf(
       resp, sizeof(resp),
       "{\"version\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
       "\"partition\":\"%s\",\"pending_verify\":%s,"
       "\"free_heap\":%lu,\"min_free_heap\":%lu,\"wifi_rssi\":%d,"
+      "\"diag\":{\"tx_ok\":%lu,\"tx_timeout\":%lu,\"last_tx\":\"%s\",\"last_tx_acked\":%s,"
+      "\"cb_count\":%lu,\"last_cb\":{\"ep\":%u,\"cluster\":%lu,\"attr\":%lu,\"val\":%lu},"
+      "\"eps\":{\"ac\":%u,\"fan\":%u,\"mode_fan\":%u,\"mode_dry\":%u,\"mode_auto\":%u,"
+      "\"eco\":%u,\"boost\":%u,\"mildew\":%u,\"frost_wash\":%u,\"beeper\":%u}},"
       "\"capabilities\":{\"detected\":%s,\"from_service_list\":%s,"
       "\"brand\":\"%s\",\"model\":\"%s\",\"temp_range\":[%d,%d],"
       "\"modes\":{\"cool\":%s,\"dry\":%s,\"fan_only\":%s,\"auto\":%s,\"heat\":%s},"
@@ -184,6 +203,25 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       static_cast<unsigned long>(esp_get_free_heap_size()),
       static_cast<unsigned long>(esp_get_minimum_free_heap_size()),
       rssi,
+      static_cast<unsigned long>(udiag.tx_ok),
+      static_cast<unsigned long>(udiag.tx_timeout),
+      last_tx_hex,
+      udiag.last_tx_acked ? "true" : "false",
+      static_cast<unsigned long>(bdiag.cb_count),
+      static_cast<unsigned>(bdiag.last_ep),
+      static_cast<unsigned long>(bdiag.last_cluster),
+      static_cast<unsigned long>(bdiag.last_attr),
+      static_cast<unsigned long>(bdiag.last_val),
+      static_cast<unsigned>(bdiag.ep_thermostat),
+      static_cast<unsigned>(bdiag.ep_fan),
+      static_cast<unsigned>(bdiag.ep_mode_fan),
+      static_cast<unsigned>(bdiag.ep_mode_dry),
+      static_cast<unsigned>(bdiag.ep_mode_auto),
+      static_cast<unsigned>(bdiag.ep_eco),
+      static_cast<unsigned>(bdiag.ep_boost),
+      static_cast<unsigned>(bdiag.ep_mildew),
+      static_cast<unsigned>(bdiag.ep_frost_wash),
+      static_cast<unsigned>(bdiag.ep_beeper),
       caps.detected ? "true" : "false",
       caps.from_service_list ? "true" : "false",
       brand_safe,
@@ -381,12 +419,13 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
 
 }  // namespace
 
-esp_err_t start_http_ota_server(const TaiXiaUart *uart) {
+esp_err_t start_http_ota_server(const TaiXiaUart *uart, const MatterAcBridge *bridge) {
   std::lock_guard<std::mutex> lock(g_ota_mutex);
   if (g_server) {
     return ESP_OK;
   }
   g_uart = uart;
+  g_bridge = bridge;
 
   if (std::strcmp(CONFIG_TAIXIA_OTA_TOKEN, kDefaultOtaToken) == 0) {
     ESP_LOGW(kTag, "Using default X-OTA-Token; change CONFIG_TAIXIA_OTA_TOKEN via menuconfig");

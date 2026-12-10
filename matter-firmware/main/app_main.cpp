@@ -128,7 +128,7 @@ void maybe_start_http_ota_on_chip_thread() {
       server.GetCommissioningWindowManager().IsCommissioningWindowOpen()) {
     return;
   }
-  taixia::start_http_ota_server(&g_uart);
+  taixia::start_http_ota_server(&g_uart, &g_bridge);
 }
 
 void apply_supermini_wifi_fixes() {
@@ -285,10 +285,17 @@ extern "C" void app_main() {
       taixia::AirConditionerCapabilities::all_enabled();
 
   if (g_uart.probe_capabilities(kCapabilityProbeTimeoutMs, probed_caps)) {
-    effective_caps = probed_caps;
-    if (!has_cached || !cached_caps.equal_features(probed_caps)) {
-      save_cached_capabilities(probed_caps);
-      ESP_LOGI(kTag, "Saved updated AC capabilities to NVS");
+    // If NVS already holds a more authoritative 0x00/0x07 service-list snapshot
+    // and this boot only got 0x08 status, keep the cached capability flags.
+    if (has_cached && cached_caps.from_service_list && !probed_caps.from_service_list) {
+      effective_caps = cached_caps;
+      ESP_LOGI(kTag, "Kept cached 0x00/0x07 AC capabilities over 0x08-only probe");
+    } else {
+      effective_caps = probed_caps;
+      if (!has_cached || !cached_caps.equal_features(probed_caps)) {
+        save_cached_capabilities(probed_caps);
+        ESP_LOGI(kTag, "Saved updated AC capabilities to NVS");
+      }
     }
   } else if (has_cached) {
     effective_caps = cached_caps;

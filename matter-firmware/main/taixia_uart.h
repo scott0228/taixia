@@ -48,6 +48,15 @@ class TaiXiaUart {
   // Thread-safe snapshot of latest known AC state and age in ms.
   AirConditionerState get_state(uint32_t *age_ms = nullptr) const;
 
+  struct Diag {
+    uint32_t tx_ok = 0;
+    uint32_t tx_timeout = 0;
+    uint8_t last_tx[6] = {};
+    bool has_last_tx = false;
+    bool last_tx_acked = false;
+  };
+  Diag get_diag() const;
+
  private:
   enum class CmdType : uint8_t {
     kPollStatus,
@@ -86,6 +95,7 @@ class TaiXiaUart {
   StateCallback on_state_;
   AirConditionerState state_{};
   AirConditionerCapabilities caps_{};
+  Diag diag_{};
   uint32_t last_rx_state_ms_ = 0;
   FrameAccumulator accumulator_;
   StatusPollGate poll_gate_{400};  // ~120ms for a 115-byte frame at 9600bps + AC latency

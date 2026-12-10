@@ -41,6 +41,25 @@ class MatterAcBridge {
   // Thread-safe entry point called from TaiXiaUart task whenever a new AC status arrives.
   void notify_ac_state(const AirConditionerState &state);
 
+  struct Diag {
+    uint32_t cb_count = 0;
+    uint16_t last_ep = 0;
+    uint32_t last_cluster = 0;
+    uint32_t last_attr = 0;
+    uint32_t last_val = 0;
+    uint16_t ep_thermostat = 0;
+    uint16_t ep_fan = 0;
+    uint16_t ep_mode_fan = 0;
+    uint16_t ep_mode_dry = 0;
+    uint16_t ep_mode_auto = 0;
+    uint16_t ep_eco = 0;
+    uint16_t ep_boost = 0;
+    uint16_t ep_mildew = 0;
+    uint16_t ep_frost_wash = 0;
+    uint16_t ep_beeper = 0;
+  };
+  Diag get_diag() const;
+
  private:
   static constexpr uint32_t kWriteSettleMs = 1500;
 
@@ -108,6 +127,12 @@ class MatterAcBridge {
   bool has_expected_state_ = false;
   bool expected_power_ = false;
   AcMode expected_mode_ = AcMode::kCool;
+
+  volatile uint32_t diag_cb_count_ = 0;
+  volatile uint16_t diag_last_ep_ = 0;
+  volatile uint32_t diag_last_cluster_ = 0;
+  volatile uint32_t diag_last_attr_ = 0;
+  volatile uint32_t diag_last_val_ = 0;
 };
 
 }  // namespace taixia
