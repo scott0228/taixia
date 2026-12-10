@@ -16,6 +16,7 @@ constexpr const char *kTag = "taixia.uart";
 constexpr int kUartRxBufSize = 512;
 constexpr int kUartTxBufSize = 256;
 constexpr size_t kCmdQueueDepth = 16;
+constexpr int kMaxWriteAttempts = 2;
 
 inline uint32_t now_ms() {
   return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
@@ -102,6 +103,8 @@ bool TaiXiaUart::set_fan_speed(FanSpeed speed) {
 }
 
 bool TaiXiaUart::set_swing_vertical(bool enabled) {
+  // Hitachi AC units use 0x0E directly for vertical swing (unlike horizontal,
+  // which also requires writing level 0x11 to re-center).
   return enqueue(Command{CmdType::kSingleWrite, kSvcSwingVertical, static_cast<uint16_t>(enabled ? 1 : 0)});
 }
 
@@ -148,32 +151,35 @@ AirConditionerState TaiXiaUart::get_state(uint32_t *age_ms) const {
 bool TaiXiaUart::send_write_and_wait_ack(const ShortFrame &frame) {
   const uart_port_t port = configured_port();
 
-  // Never transmit while a status response is still arriving: the AC may drop
-  // the command, and its ACK would be mixed up with the status frame's tail.
-  wait_for_status_response();
+  for (int attempt = 1; attempt <= kMaxWriteAttempts; ++attempt) {
+    // Never transmit while a status response is still arriving: the AC may drop
+    // the command, and its ACK would be mixed up with the status frame's tail.
+    wait_for_status_response();
 
-  // Consume anything already buffered so an earlier 6-byte frame is not taken
-  // as this command's ACK.
-  pump_rx();
+    // Consume anything already buffered so an earlier 6-byte frame is not taken
+    // as this command's ACK.
+    pump_rx();
 
-  ESP_LOGD(kTag, "TX cmd: %02X %02X %02X %02X %02X %02X",
-           frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
-  uart_write_bytes(port, reinterpret_cast<const char *>(frame.data()), frame.size());
-  uart_wait_tx_done(port, pdMS_TO_TICKS(50));
+    ESP_LOGD(kTag, "TX cmd (try %d/%d): %02X %02X %02X %02X %02X %02X", attempt, kMaxWriteAttempts,
+             frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
+    uart_write_bytes(port, reinterpret_cast<const char *>(frame.data()), frame.size());
+    uart_wait_tx_done(port, pdMS_TO_TICKS(50));
 
-  vTaskDelay(pdMS_TO_TICKS(CONFIG_TAIXIA_CMD_DELAY_MS));
+    vTaskDelay(pdMS_TO_TICKS(CONFIG_TAIXIA_CMD_DELAY_MS));
 
-  // ACK bytes go through the accumulator, so a status frame that arrives in the
-  // meantime is still parsed instead of being discarded as a bad ACK.
-  const uint32_t start = now_ms();
-  while (now_ms() - start < static_cast<uint32_t>(CONFIG_TAIXIA_CMD_TIMEOUT_MS)) {
-    if (pump_rx(frame[2], true)) {
-      return true;
+    // ACK bytes go through the accumulator, so a status frame that arrives in the
+    // meantime is still parsed instead of being discarded as a bad ACK.
+    const uint32_t start = now_ms();
+    while (now_ms() - start < static_cast<uint32_t>(CONFIG_TAIXIA_CMD_TIMEOUT_MS)) {
+      if (pump_rx(frame[2], true)) {
+        return true;
+      }
+      vTaskDelay(pdMS_TO_TICKS(10));
     }
-    vTaskDelay(pdMS_TO_TICKS(10));
+    ESP_LOGW(kTag, "Command ACK timeout (try %d/%d) for %02X %02X (%u bytes buffered)", attempt,
+             kMaxWriteAttempts, frame[2], frame[4],
+             static_cast<unsigned>(accumulator_.buffered_bytes()));
   }
-  ESP_LOGW(kTag, "Command ACK timeout for %02X %02X (%u bytes buffered)", frame[2], frame[4],
-           static_cast<unsigned>(accumulator_.buffered_bytes()));
   return false;
 }
 
@@ -256,7 +262,6 @@ void TaiXiaUart::task_loop() {
   while (true) {
     Command cmd{};
     if (xQueueReceive(cmd_queue_, &cmd, pdMS_TO_TICKS(20)) == pdTRUE) {
-      bool should_refresh = false;
       switch (cmd.type) {
         case CmdType::kPollStatus:
           send_read_status();
@@ -264,34 +269,29 @@ void TaiXiaUart::task_loop() {
           break;
         case CmdType::kPowerOff:
           send_write_and_wait_ack(build_write_frame(kSvcPower, 0));
-          should_refresh = true;
           break;
         case CmdType::kPowerOnAndMode:
-          send_write_and_wait_ack(build_write_frame(kSvcPower, 1));
-          send_write_and_wait_ack(build_write_frame(kSvcMode, cmd.value));
-          should_refresh = true;
+          if (send_write_and_wait_ack(build_write_frame(kSvcPower, 1))) {
+            send_write_and_wait_ack(build_write_frame(kSvcMode, cmd.value));
+          } else {
+            ESP_LOGW(kTag, "Skipping mode write (%u) because power-on command failed",
+                     static_cast<unsigned>(cmd.value));
+          }
           break;
         case CmdType::kSingleWrite:
           send_write_and_wait_ack(build_write_frame(cmd.service_id, cmd.value));
-          should_refresh = true;
           break;
         case CmdType::kSwingHorizontal:
           send_write_and_wait_ack(build_write_frame(kSvcSwingHorizontal, cmd.value ? 1 : 0));
           send_write_and_wait_ack(
               build_write_frame(kSvcSwingHorizontalLevel, cmd.value ? 0 : 3));
-          should_refresh = true;
           break;
         case CmdType::kBeeper:
           send_write_and_wait_ack(build_beeper_frame(cmd.value != 0));
-          should_refresh = true;
           break;
       }
-
-      if (should_refresh && uxQueueMessagesWaiting(cmd_queue_) == 0) {
-        // Trigger a full status read once queued writes settle.
-        send_read_status();
-        last_poll_ms = now_ms();
-      }
+      // Post-write status refresh is requested by MatterAcBridge once the AC
+      // settle window elapses, avoiding reading back stale pre-apply state.
     }
 
     pump_rx();

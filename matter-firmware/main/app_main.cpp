@@ -1,3 +1,5 @@
+#include <atomic>
+
 #include <app/server/CommissioningWindowManager.h>
 #include <app/server/Server.h>
 #include <driver/gpio.h>
@@ -9,6 +11,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <nvs_flash.h>
+#include <platform/CHIPDeviceLayer.h>
 
 #include "http_ota.h"
 #include "matter_ac_bridge.h"
@@ -24,6 +27,23 @@ constexpr uint16_t kCommissioningTimeoutSec = 900;  // 15 min, the Matter defaul
 
 taixia::TaiXiaUart g_uart;
 taixia::MatterAcBridge g_bridge;
+std::atomic<bool> g_has_ipv4{false};
+std::atomic<bool> g_matter_started{false};
+
+// Must run on the CHIP thread (accesses Server/FabricTable/CommissioningWindowManager).
+void maybe_start_http_ota_on_chip_thread() {
+  if (!g_has_ipv4.load(std::memory_order_acquire)) {
+    return;
+  }
+  auto &server = chip::Server::GetInstance();
+  // Defer HTTP OTA server (~6 KB stack + socket) until BLE commissioning finishes
+  // so PASE/CASE crypto retains maximum heap headroom on ESP32-C3.
+  if (server.GetFabricTable().FabricCount() == 0 ||
+      server.GetCommissioningWindowManager().IsCommissioningWindowOpen()) {
+    return;
+  }
+  taixia::start_http_ota_server(&g_uart);
+}
 
 void apply_supermini_wifi_fixes() {
   // ESP32-C3 SuperMini antenna has TX distortion at high power; lower TX power eliminates packet loss.
@@ -48,10 +68,17 @@ void wifi_ip_event_handler(void *, esp_event_base_t base, int32_t event_id, void
   if (base == WIFI_EVENT &&
       (event_id == WIFI_EVENT_STA_START || event_id == WIFI_EVENT_STA_CONNECTED)) {
     apply_supermini_wifi_fixes();
+  } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+    g_has_ipv4.store(false, std::memory_order_release);
   } else if (base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+    g_has_ipv4.store(true, std::memory_order_release);
     apply_supermini_wifi_fixes();
-    taixia::start_http_ota_server(&g_uart);
     taixia::schedule_ota_rollback_confirm();
+    if (g_matter_started.load(std::memory_order_acquire)) {
+      chip::DeviceLayer::SystemLayer().ScheduleLambda([]() {
+        maybe_start_http_ota_on_chip_thread();
+      });
+    }
   }
 }
 
@@ -86,19 +113,20 @@ void app_event_cb(const ChipDeviceEvent *event, intptr_t) {
       ESP_LOGI(kTag, "Interface IP address changed (free heap: %lu)",
                static_cast<unsigned long>(esp_get_free_heap_size()));
       apply_supermini_wifi_fixes();
-      taixia::start_http_ota_server(&g_uart);
-      taixia::schedule_ota_rollback_confirm();
+      maybe_start_http_ota_on_chip_thread();
       break;
 
     case chip::DeviceLayer::DeviceEventType::kCommissioningComplete:
       ESP_LOGI(kTag, "Matter commissioning complete (free heap: %lu, min: %lu)",
                static_cast<unsigned long>(esp_get_free_heap_size()),
                static_cast<unsigned long>(esp_get_minimum_free_heap_size()));
+      maybe_start_http_ota_on_chip_thread();
       break;
 
     case chip::DeviceLayer::DeviceEventType::kBLEDeinitialized:
       ESP_LOGI(kTag, "BLE deinitialized (free heap: %lu)",
                static_cast<unsigned long>(esp_get_free_heap_size()));
+      maybe_start_http_ota_on_chip_thread();
       break;
 
     case chip::DeviceLayer::DeviceEventType::kFabricRemoved: {
@@ -161,7 +189,7 @@ extern "C" void app_main() {
   ESP_ERROR_CHECK(
       esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_ip_event_handler, nullptr));
 
-  // Create Matter node (Endpoint 0) & register Hitachi AC endpoints (EP 1..10).
+  // Create Matter node (Endpoint 0) & register Hitachi AC bridge endpoints.
   node::config_t node_config;
   node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);
   if (!node) {
@@ -176,6 +204,12 @@ extern "C" void app_main() {
   if (err != ESP_OK) {
     ESP_LOGE(kTag, "esp_matter::start failed: %s", esp_err_to_name(err));
     abort();
+  }
+  g_matter_started.store(true, std::memory_order_release);
+  if (g_has_ipv4.load(std::memory_order_acquire)) {
+    chip::DeviceLayer::SystemLayer().ScheduleLambda([]() {
+      maybe_start_http_ota_on_chip_thread();
+    });
   }
 
   // Start Hitachi TaiSEIA UART task.

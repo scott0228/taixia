@@ -39,6 +39,8 @@ class MatterAcBridge {
   void notify_ac_state(const AirConditionerState &state);
 
  private:
+  static constexpr uint32_t kWriteSettleMs = 1500;
+
   void apply_state_on_chip_thread(const AirConditionerState &state);
   void schedule_deferred_sync(uint32_t delay_ms);
   static void on_deferred_sync_timer(chip::System::Layer *layer, void *ctx);
@@ -46,8 +48,11 @@ class MatterAcBridge {
   void sync_measured_humidity(uint16_t humidity_pct);
   void sync_measured_outdoor_temp(int16_t temp_c);
   void sync_fault(bool fault);
-  void handle_mode_switch(bool on, AcMode target);
+  void handle_mode_switch(uint16_t ep, bool on, AcMode target);
+  void restore_mode_switch_async(uint16_t ep, AcMode target);
   void handle_fan_speed(FanSpeed speed);
+  void current_effective_power_mode(bool &power, AcMode &mode) const;
+  void set_expected_power_mode(bool power, AcMode mode);
   void mark_matter_write();
   void update_u8(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, uint8_t value);
   void update_i16(uint16_t ep, uint32_t cluster_id, uint32_t attr_id, int16_t value);
@@ -83,12 +88,17 @@ class MatterAcBridge {
   bool syncing_from_ac_ = false;
   bool has_last_synced_ = false;
   AirConditionerState last_synced_{};
-  // Settle window after a Matter-originated write before AC status is pushed back.
-  MatterSyncPolicy sync_policy_{1500};
+  // Settle window after a Matter-originated write before requesting a fresh AC poll.
+  MatterSyncPolicy sync_policy_{kWriteSettleMs};
   // Deduplicates EnsureDeadband() cascading a setpoint write onto its paired setpoint.
   SetpointDeduplicator setpoint_dedup_{100};
   bool deferred_sync_armed_ = false;
   AcMode last_active_mode_ = AcMode::kCool;
+  // Tracks the latest intended power/mode on the CHIP thread so rapid back-to-back
+  // Matter commands (before the AC settles and reports back) do not misread stale state.
+  bool has_expected_state_ = false;
+  bool expected_power_ = false;
+  AcMode expected_mode_ = AcMode::kCool;
 };
 
 }  // namespace taixia

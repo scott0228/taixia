@@ -139,11 +139,13 @@ endpoint_t *MatterAcBridge::create_bridged_endpoint(node_t *node, const char *un
   if (!info || !cluster::bridged_device_basic_information::attribute::create_node_label(
                    info, const_cast<char *>(name), strlen(name))) {
     ESP_LOGE(kTag, "Failed to set NodeLabel for bridged node: %s", unique_id);
+    endpoint::destroy(node, ep);
     return nullptr;
   }
 
   if (endpoint::set_parent_endpoint(ep, aggregator_) != ESP_OK) {
     ESP_LOGE(kTag, "Failed to attach bridged node to aggregator: %s", unique_id);
+    endpoint::destroy(node, ep);
     return nullptr;
   }
   return ep;
@@ -166,16 +168,17 @@ uint16_t MatterAcBridge::create_switch_endpoint(node_t *node, const char *unique
                                 endpoint::on_off_plug_in_unit::get_device_type_version()) !=
       ESP_OK) {
     ESP_LOGE(kTag, "Failed to add device type to bridged node: %s", unique_id);
+    endpoint::destroy(node, ep);
     return 0;
   }
   cluster_t *identify = cluster::identify::create(ep, &cfg.identify, CLUSTER_FLAG_SERVER);
+  // cluster::on_off::create() already registers Off, On, and Toggle commands.
   cluster_t *on_off = cluster::on_off::create(ep, &cfg.on_off, CLUSTER_FLAG_SERVER);
   if (!identify || !on_off) {
     ESP_LOGE(kTag, "Failed to create On/Off clusters on bridged node: %s", unique_id);
+    endpoint::destroy(node, ep);
     return 0;
   }
-  cluster::on_off::command::create_on(on_off);
-  cluster::on_off::command::create_toggle(on_off);
   const uint16_t id = endpoint::get_id(ep);
   ESP_LOGI(kTag, "Created bridged switch endpoint #%u (%s)", id, unique_id);
   return id;
@@ -196,7 +199,7 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
   }
   ESP_LOGI(kTag, "Created Aggregator endpoint #%u", endpoint::get_id(aggregator_));
 
-  // EP 2: Thermostat (0x0301) + Fan Control (0x0202)
+  // EP 2: Thermostat (0x0301)
   endpoint::thermostat::config_t thermo_cfg;
   thermo_cfg.thermostat.local_temperature = nullable<int16_t>();
   thermo_cfg.thermostat.control_sequence_of_operation =
@@ -210,8 +213,13 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
   thermo_cfg.thermostat.features.auto_mode.min_setpoint_dead_band = 0;
 
   endpoint_t *ep1 = create_bridged_endpoint(node, "taixia-ac", "冷氣");
-  if (!ep1 || endpoint::thermostat::add(ep1, &thermo_cfg) != ESP_OK) {
-    ESP_LOGE(kTag, "Failed to create Thermostat endpoint");
+  if (!ep1) {
+    ESP_LOGE(kTag, "Failed to create Thermostat bridged node");
+    return ESP_FAIL;
+  }
+  if (endpoint::thermostat::add(ep1, &thermo_cfg) != ESP_OK) {
+    ESP_LOGE(kTag, "Failed to add Thermostat device type");
+    endpoint::destroy(node, ep1);
     return ESP_FAIL;
   }
   ep_thermostat_ = endpoint::get_id(ep1);
@@ -241,13 +249,18 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
     fan_cfg.fan_control.percent_setting = nullable<uint8_t>(0);
     fan_cfg.fan_control.percent_current = 0;
     endpoint_t *ep = create_bridged_endpoint(node, "taixia-fan", "風扇");
-    if (ep && endpoint::fan::add(ep, &fan_cfg) == ESP_OK) {
-      cluster_t *fan_cluster = cluster::get(ep, FanControl::Id);
-      if (fan_cluster) {
-        cluster::fan_control::feature::fan_auto::add(fan_cluster);
+    if (ep) {
+      if (endpoint::fan::add(ep, &fan_cfg) == ESP_OK) {
+        cluster_t *fan_cluster = cluster::get(ep, FanControl::Id);
+        if (fan_cluster) {
+          cluster::fan_control::feature::fan_auto::add(fan_cluster);
+        }
+        ep_fan_ = endpoint::get_id(ep);
+        ESP_LOGI(kTag, "Created Fan endpoint #%u", ep_fan_);
+      } else {
+        ESP_LOGE(kTag, "Failed to add Fan device type");
+        endpoint::destroy(node, ep);
       }
-      ep_fan_ = endpoint::get_id(ep);
-      ESP_LOGI(kTag, "Created Fan endpoint #%u", ep_fan_);
     }
   }
 #endif
@@ -269,9 +282,14 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
     hum_cfg.relative_humidity_measurement.min_measured_value = nullable<uint16_t>(0);
     hum_cfg.relative_humidity_measurement.max_measured_value = nullable<uint16_t>(10000);
     endpoint_t *ep = create_bridged_endpoint(node, "taixia-humidity", "室內濕度");
-    if (ep && endpoint::humidity_sensor::add(ep, &hum_cfg) == ESP_OK) {
-      ep_humidity_ = endpoint::get_id(ep);
-      ESP_LOGI(kTag, "Created Indoor Humidity endpoint #%u", ep_humidity_);
+    if (ep) {
+      if (endpoint::humidity_sensor::add(ep, &hum_cfg) == ESP_OK) {
+        ep_humidity_ = endpoint::get_id(ep);
+        ESP_LOGI(kTag, "Created Indoor Humidity endpoint #%u", ep_humidity_);
+      } else {
+        ESP_LOGE(kTag, "Failed to add Humidity Sensor device type");
+        endpoint::destroy(node, ep);
+      }
     }
   }
 #endif
@@ -285,9 +303,14 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
     temp_cfg.temperature_measurement.max_measured_value =
         nullable<int16_t>(kMaxOutdoorTempC * 100);
     endpoint_t *ep = create_bridged_endpoint(node, "taixia-outdoor-temp", "室外溫度");
-    if (ep && endpoint::temperature_sensor::add(ep, &temp_cfg) == ESP_OK) {
-      ep_outdoor_temp_ = endpoint::get_id(ep);
-      ESP_LOGI(kTag, "Created Outdoor Temperature endpoint #%u", ep_outdoor_temp_);
+    if (ep) {
+      if (endpoint::temperature_sensor::add(ep, &temp_cfg) == ESP_OK) {
+        ep_outdoor_temp_ = endpoint::get_id(ep);
+        ESP_LOGI(kTag, "Created Outdoor Temperature endpoint #%u", ep_outdoor_temp_);
+      } else {
+        ESP_LOGE(kTag, "Failed to add Temperature Sensor device type");
+        endpoint::destroy(node, ep);
+      }
     }
   }
 #endif
@@ -298,9 +321,14 @@ esp_err_t MatterAcBridge::init(node_t *node, TaiXiaUart *uart) {
     endpoint::contact_sensor::config_t fault_cfg;
     fault_cfg.boolean_state.state_value = true;
     endpoint_t *ep = create_bridged_endpoint(node, "taixia-fault", "冷氣異常");
-    if (ep && endpoint::contact_sensor::add(ep, &fault_cfg) == ESP_OK) {
-      ep_fault_ = endpoint::get_id(ep);
-      ESP_LOGI(kTag, "Created Fault (contact sensor) endpoint #%u", ep_fault_);
+    if (ep) {
+      if (endpoint::contact_sensor::add(ep, &fault_cfg) == ESP_OK) {
+        ep_fault_ = endpoint::get_id(ep);
+        ESP_LOGI(kTag, "Created Fault (contact sensor) endpoint #%u", ep_fault_);
+      } else {
+        ESP_LOGE(kTag, "Failed to add Contact Sensor device type");
+        endpoint::destroy(node, ep);
+      }
     }
   }
 #endif
@@ -346,32 +374,38 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
         mark_matter_write();
         switch (sys_mode) {
           case Thermostat::SystemModeEnum::kOff:
+            set_expected_power_mode(false, last_active_mode_);
             ESP_LOGI(kTag, "Matter -> AC: Power OFF");
             uart_->set_power_and_mode(false, last_active_mode_);
             break;
           case Thermostat::SystemModeEnum::kCool:
             last_active_mode_ = AcMode::kCool;
+            set_expected_power_mode(true, AcMode::kCool);
             ESP_LOGI(kTag, "Matter -> AC: COOL");
             uart_->set_power_and_mode(true, AcMode::kCool);
             break;
           case Thermostat::SystemModeEnum::kHeat:
             last_active_mode_ = AcMode::kHeat;
+            set_expected_power_mode(true, AcMode::kHeat);
             ESP_LOGI(kTag, "Matter -> AC: HEAT");
             uart_->set_power_and_mode(true, AcMode::kHeat);
             break;
           case Thermostat::SystemModeEnum::kDry:
             last_active_mode_ = AcMode::kDry;
+            set_expected_power_mode(true, AcMode::kDry);
             ESP_LOGI(kTag, "Matter -> AC: DRY");
             uart_->set_power_and_mode(true, AcMode::kDry);
             break;
           case Thermostat::SystemModeEnum::kFanOnly:
             last_active_mode_ = AcMode::kFanOnly;
+            set_expected_power_mode(true, AcMode::kFanOnly);
             ESP_LOGI(kTag, "Matter -> AC: FAN_ONLY");
             uart_->set_power_and_mode(true, AcMode::kFanOnly);
             break;
           case Thermostat::SystemModeEnum::kAuto:
           default:
             last_active_mode_ = AcMode::kAuto;
+            set_expected_power_mode(true, AcMode::kAuto);
             ESP_LOGI(kTag, "Matter -> AC: AUTO");
             uart_->set_power_and_mode(true, AcMode::kAuto);
             break;
@@ -394,6 +428,7 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
       switch (static_cast<FanControl::FanModeEnum>(val->val.u8)) {
         case FanControl::FanModeEnum::kOff:
           mark_matter_write();
+          set_expected_power_mode(false, last_active_mode_);
           ESP_LOGI(kTag, "Matter -> AC: Fan OFF (power off)");
           uart_->set_power_and_mode(false, last_active_mode_);
           break;
@@ -421,6 +456,7 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
           break;
         case PercentAction::kPowerOff:
           mark_matter_write();
+          set_expected_power_mode(false, last_active_mode_);
           uart_->set_power_and_mode(false, last_active_mode_);
           break;
         case PercentAction::kLow:
@@ -437,28 +473,35 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
     return ESP_OK;
   }
 
-  if (cluster_id == OnOff::Id && attribute_id == OnOff::Attributes::OnOff::Id) {
+  if (endpoint_id != 0 && cluster_id == OnOff::Id &&
+      attribute_id == OnOff::Attributes::OnOff::Id) {
     const bool on = val->val.b;
-    mark_matter_write();
     if (endpoint_id == ep_mode_fan_only_) {
-      handle_mode_switch(on, AcMode::kFanOnly);
+      handle_mode_switch(endpoint_id, on, AcMode::kFanOnly);
     } else if (endpoint_id == ep_mode_dry_) {
-      handle_mode_switch(on, AcMode::kDry);
+      handle_mode_switch(endpoint_id, on, AcMode::kDry);
     } else if (endpoint_id == ep_mode_auto_) {
-      handle_mode_switch(on, AcMode::kAuto);
+      handle_mode_switch(endpoint_id, on, AcMode::kAuto);
     } else if (endpoint_id == ep_swing_vertical_) {
+      mark_matter_write();
       uart_->set_swing_vertical(on);
     } else if (endpoint_id == ep_swing_horizontal_) {
+      mark_matter_write();
       uart_->set_swing_horizontal(on);
     } else if (endpoint_id == ep_eco_) {
+      mark_matter_write();
       uart_->set_eco(on);
     } else if (endpoint_id == ep_boost_) {
+      mark_matter_write();
       uart_->set_boost(on);
     } else if (endpoint_id == ep_mildew_proof_) {
+      mark_matter_write();
       uart_->set_mildew_proof(on);
     } else if (endpoint_id == ep_frost_wash_) {
+      mark_matter_write();
       uart_->set_frost_wash(on);
     } else if (endpoint_id == ep_beeper_) {
+      mark_matter_write();
       uart_->set_beeper(on);
     }
   }
@@ -477,29 +520,71 @@ void MatterAcBridge::notify_ac_state(const AirConditionerState &state) {
   });
 }
 
-void MatterAcBridge::handle_mode_switch(bool on, AcMode target) {
+void MatterAcBridge::current_effective_power_mode(bool &power, AcMode &mode) const {
+  if (has_expected_state_) {
+    power = expected_power_;
+    mode = expected_mode_;
+    return;
+  }
   const AirConditionerState st = uart_->get_state();
-  switch (mode_switch_action(on, st.power, st.mode, target)) {
+  power = st.power;
+  mode = st.mode;
+}
+
+void MatterAcBridge::set_expected_power_mode(bool power, AcMode mode) {
+  has_expected_state_ = true;
+  expected_power_ = power;
+  expected_mode_ = mode;
+}
+
+void MatterAcBridge::restore_mode_switch_async(uint16_t ep, AcMode target) {
+  chip::DeviceLayer::SystemLayer().ScheduleLambda([this, ep, target]() {
+    if (!this->uart_) {
+      return;
+    }
+    bool power = false;
+    AcMode mode = AcMode::kCool;
+    this->current_effective_power_mode(power, mode);
+    this->syncing_from_ac_ = true;
+    this->update_bool(ep, OnOff::Id, OnOff::Attributes::OnOff::Id,
+                      mode_switch_is_on(power, mode, target));
+    this->syncing_from_ac_ = false;
+  });
+}
+
+void MatterAcBridge::handle_mode_switch(uint16_t ep, bool on, AcMode target) {
+  bool cur_power = false;
+  AcMode cur_mode = AcMode::kCool;
+  current_effective_power_mode(cur_power, cur_mode);
+  switch (mode_switch_action(on, cur_power, cur_mode, target)) {
     case ModeSwitchAction::kPowerOnWithMode:
+      mark_matter_write();
       last_active_mode_ = target;
+      set_expected_power_mode(true, target);
       ESP_LOGI(kTag, "Matter -> AC: mode switch ON (mode %u)", static_cast<unsigned>(target));
       uart_->set_power_and_mode(true, target);
       break;
     case ModeSwitchAction::kPowerOff:
+      mark_matter_write();
+      set_expected_power_mode(false, cur_mode);
       ESP_LOGI(kTag, "Matter -> AC: mode switch OFF (power off)");
       uart_->set_power_and_mode(false, target);
       break;
     case ModeSwitchAction::kIgnore:
-      // mark_matter_write() already forces the next sync to restore the real state.
+      restore_mode_switch_async(ep, target);
       break;
   }
 }
 
 void MatterAcBridge::handle_fan_speed(FanSpeed speed) {
+  bool cur_power = false;
+  AcMode cur_mode = AcMode::kCool;
+  current_effective_power_mode(cur_power, cur_mode);
   mark_matter_write();
-  if (!uart_->get_state().power) {
+  if (!cur_power) {
     // Turning the Fan tile on while the AC is off starts fan-only mode.
     last_active_mode_ = AcMode::kFanOnly;
+    set_expected_power_mode(true, AcMode::kFanOnly);
     ESP_LOGI(kTag, "Matter -> AC: Fan ON while off -> FAN_ONLY");
     uart_->set_power_and_mode(true, AcMode::kFanOnly);
   }
@@ -527,13 +612,17 @@ void MatterAcBridge::update_nullable_i16(uint16_t ep, uint32_t cluster_id, uint3
 
 void MatterAcBridge::mark_matter_write() {
   sync_policy_.on_matter_write(now_ms());
+  // Debounce post-write status polling until the last Matter write has settled on the AC.
+  schedule_deferred_sync(kWriteSettleMs);
 }
 
 void MatterAcBridge::schedule_deferred_sync(uint32_t delay_ms) {
+  auto &layer = chip::DeviceLayer::SystemLayer();
   if (deferred_sync_armed_) {
-    return;  // the pending timer re-checks the window and re-arms if needed
+    layer.CancelTimer(&MatterAcBridge::on_deferred_sync_timer, this);
+    deferred_sync_armed_ = false;
   }
-  CHIP_ERROR err = chip::DeviceLayer::SystemLayer().StartTimer(
+  CHIP_ERROR err = layer.StartTimer(
       chip::System::Clock::Milliseconds32(delay_ms + kDeferredSyncSlackMs),
       &MatterAcBridge::on_deferred_sync_timer, this);
   if (err == CHIP_NO_ERROR) {
@@ -549,10 +638,9 @@ void MatterAcBridge::on_deferred_sync_timer(chip::System::Layer *, void *ctx) {
   if (!self->uart_) {
     return;
   }
-  const AirConditionerState st = self->uart_->get_state();
-  if (st.valid) {
-    self->apply_state_on_chip_thread(st);
-  }
+  // Settle window has elapsed: poll the AC now so Matter reflects the post-command
+  // state rather than a snapshot captured before the AC applied the write.
+  self->uart_->request_status_poll();
 }
 
 void MatterAcBridge::sync_fan_control(const AirConditionerState &st) {
@@ -615,8 +703,11 @@ void MatterAcBridge::update_bool(uint16_t ep, uint32_t cluster_id, uint32_t attr
 void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
   const uint32_t wait_ms = sync_policy_.defer_ms(now_ms());
   if (wait_ms > 0) {
-    // Let a recent Matter command settle on the AC, then sync the latest state.
-    schedule_deferred_sync(wait_ms);
+    // Discard in-flight status snapshots while a Matter write is settling;
+    // the deferred timer will trigger a fresh poll once the window closes.
+    if (!deferred_sync_armed_) {
+      schedule_deferred_sync(wait_ms);
+    }
     return;
   }
 
@@ -717,6 +808,7 @@ void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
 
   last_synced_ = st;
   has_last_synced_ = true;
+  set_expected_power_mode(st.power, st.mode);
   syncing_from_ac_ = false;
 }
 
