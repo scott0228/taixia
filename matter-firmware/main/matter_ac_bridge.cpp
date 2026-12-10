@@ -436,22 +436,29 @@ esp_err_t MatterAcBridge::on_attribute_update(attribute::callback_type_t type,
     return ESP_OK;
   }
 
-  if (cluster_id == OnOff::Id && attribute_id == OnOff::Attributes::OnOff::Id) {
+  if (cluster_id == OnOff::Id && attribute_id == OnOff::Attributes::OnOff::Id &&
+      endpoint_id != 0) {
     const bool on = val->val.b;
-    mark_matter_write();
     if (endpoint_id == ep_swing_vertical_) {
+      mark_matter_write();
       uart_->set_swing_vertical(on);
     } else if (endpoint_id == ep_swing_horizontal_) {
+      mark_matter_write();
       uart_->set_swing_horizontal(on);
     } else if (endpoint_id == ep_eco_) {
+      mark_matter_write();
       uart_->set_eco(on);
     } else if (endpoint_id == ep_boost_) {
+      mark_matter_write();
       uart_->set_boost(on);
     } else if (endpoint_id == ep_mildew_proof_) {
+      mark_matter_write();
       uart_->set_mildew_proof(on);
     } else if (endpoint_id == ep_frost_wash_) {
+      mark_matter_write();
       uart_->set_frost_wash(on);
     } else if (endpoint_id == ep_beeper_) {
+      mark_matter_write();
       uart_->set_beeper(on);
     }
   }
@@ -491,13 +498,18 @@ void MatterAcBridge::update_nullable_i16(uint16_t ep, uint32_t cluster_id, uint3
 
 void MatterAcBridge::mark_matter_write() {
   sync_policy_.on_matter_write(now_ms());
+  // Poll fresh AC state once the settle window closes so failed/ignored commands revert
+  // and successful writes confirm on the bus instead of relying on a stale snapshot.
+  schedule_deferred_sync(kWriteSettleMs);
 }
 
 void MatterAcBridge::schedule_deferred_sync(uint32_t delay_ms) {
+  auto &sys = chip::DeviceLayer::SystemLayer();
   if (deferred_sync_armed_) {
-    return;  // the pending timer re-checks the window and re-arms if needed
+    sys.CancelTimer(&MatterAcBridge::on_deferred_sync_timer, this);
+    deferred_sync_armed_ = false;
   }
-  CHIP_ERROR err = chip::DeviceLayer::SystemLayer().StartTimer(
+  CHIP_ERROR err = sys.StartTimer(
       chip::System::Clock::Milliseconds32(delay_ms + kDeferredSyncSlackMs),
       &MatterAcBridge::on_deferred_sync_timer, this);
   if (err == CHIP_NO_ERROR) {
@@ -513,10 +525,8 @@ void MatterAcBridge::on_deferred_sync_timer(chip::System::Layer *, void *ctx) {
   if (!self->uart_) {
     return;
   }
-  const AirConditionerState st = self->uart_->get_state();
-  if (st.valid) {
-    self->apply_state_on_chip_thread(st);
-  }
+  // Request a fresh status poll from the AC so the post-write sync reflects actual hardware state.
+  self->uart_->request_status_poll();
 }
 
 void MatterAcBridge::sync_fan_control(const AirConditionerState &st) {
@@ -569,8 +579,10 @@ void MatterAcBridge::update_bool(uint16_t ep, uint32_t cluster_id, uint32_t attr
 void MatterAcBridge::apply_state_on_chip_thread(const AirConditionerState &st) {
   const uint32_t wait_ms = sync_policy_.defer_ms(now_ms());
   if (wait_ms > 0) {
-    // Let a recent Matter command settle on the AC, then sync the latest state.
-    schedule_deferred_sync(wait_ms);
+    // Let a recent Matter command settle on the AC; ensure a deferred poll is armed.
+    if (!deferred_sync_armed_) {
+      schedule_deferred_sync(wait_ms);
+    }
     return;
   }
 

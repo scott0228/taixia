@@ -32,6 +32,7 @@ const TaiXiaUart *g_uart = nullptr;
 esp_timer_handle_t g_confirm_timer = nullptr;
 bool g_confirm_scheduled = false;
 esp_timer_handle_t g_reboot_timer = nullptr;
+bool g_reboot_scheduled = false;
 
 const char *mode_to_str(AcMode mode) {
   switch (mode) {
@@ -49,13 +50,32 @@ const char *mode_to_str(AcMode mode) {
   return "unknown";
 }
 
-bool constant_time_eq(const char *a, size_t a_len, const char *b, size_t b_len) {
-  if (a_len != b_len) {
-    return false;
+const char *fan_speed_to_str(FanSpeed speed) {
+  switch (speed) {
+    case FanSpeed::kAuto:
+      return "auto";
+    case FanSpeed::kQuiet:
+      return "quiet";
+    case FanSpeed::kLow:
+      return "low";
+    case FanSpeed::kMedium:
+      return "medium";
+    case FanSpeed::kHigh:
+      return "high";
+    case FanSpeed::kFocus:
+      return "focus";
+    case FanSpeed::kDiffuse:
+      return "diffuse";
   }
-  uint8_t diff = 0;
-  for (size_t i = 0; i < a_len; ++i) {
-    diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+  return "unknown";
+}
+
+bool constant_time_eq(const char *a, size_t a_len, const char *b, size_t b_len) {
+  // Always scan b_len bytes so execution time does not leak length mismatch.
+  uint8_t diff = (a_len != b_len) ? 1 : 0;
+  for (size_t i = 0; i < b_len; ++i) {
+    const uint8_t ca = (i < a_len) ? static_cast<uint8_t>(a[i]) : 0;
+    diff |= static_cast<uint8_t>(ca ^ static_cast<uint8_t>(b[i]));
   }
   return diff == 0;
 }
@@ -94,14 +114,36 @@ esp_err_t status_get_handler(httpd_req_t *req) {
     st = g_uart->get_state(&age_ms);
   }
 
-  char resp[640];
+  char indoor_temp_str[16];
+  char indoor_humidity_str[16];
+  char outdoor_temp_str[16];
+  if (st.has_indoor_temp) {
+    std::snprintf(indoor_temp_str, sizeof(indoor_temp_str), "%d",
+                  static_cast<int>(st.indoor_temp_c));
+  } else {
+    std::strcpy(indoor_temp_str, "null");
+  }
+  if (st.has_indoor_humidity) {
+    std::snprintf(indoor_humidity_str, sizeof(indoor_humidity_str), "%u",
+                  static_cast<unsigned>(st.indoor_humidity));
+  } else {
+    std::strcpy(indoor_humidity_str, "null");
+  }
+  if (st.has_outdoor_temp) {
+    std::snprintf(outdoor_temp_str, sizeof(outdoor_temp_str), "%d",
+                  static_cast<int>(st.outdoor_temp_c));
+  } else {
+    std::strcpy(outdoor_temp_str, "null");
+  }
+
+  char resp[768];
   const int n = std::snprintf(
       resp, sizeof(resp),
       "{\"version\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
       "\"partition\":\"%s\",\"pending_verify\":%s,"
       "\"free_heap\":%lu,\"min_free_heap\":%lu,\"wifi_rssi\":%d,"
-      "\"ac\":{\"valid\":%s,\"age_ms\":%lu,\"power\":%s,\"mode\":\"%s\","
-      "\"target_temp\":%d,\"indoor_temp\":%d,\"indoor_humidity\":%u,\"outdoor_temp\":%d,"
+      "\"ac\":{\"valid\":%s,\"age_ms\":%lu,\"power\":%s,\"mode\":\"%s\",\"fan_speed\":\"%s\","
+      "\"target_temp\":%d,\"indoor_temp\":%s,\"indoor_humidity\":%s,\"outdoor_temp\":%s,"
       "\"swing_v\":%s,\"swing_h\":%s,\"eco\":%s,\"boost\":%s,"
       "\"mildew\":%s,\"frost_wash\":%s,\"beeper\":%s}}\n",
       desc ? desc->version : "unknown",
@@ -116,10 +158,11 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       static_cast<unsigned long>(age_ms),
       st.power ? "true" : "false",
       mode_to_str(st.mode),
+      fan_speed_to_str(st.fan_speed),
       static_cast<int>(st.target_temp_c),
-      static_cast<int>(st.indoor_temp_c),
-      static_cast<unsigned>(st.indoor_humidity),
-      static_cast<int>(st.outdoor_temp_c),
+      indoor_temp_str,
+      indoor_humidity_str,
+      outdoor_temp_str,
       st.swing_vertical ? "true" : "false",
       st.swing_horizontal ? "true" : "false",
       st.eco ? "true" : "false",
@@ -128,7 +171,7 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       st.frost_wash ? "true" : "false",
       st.beeper ? "true" : "false");
 
-  if (n < 0) {
+  if (n < 0 || static_cast<size_t>(n) >= sizeof(resp)) {
     httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to format status");
     return ESP_FAIL;
   }
@@ -156,6 +199,16 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
       !constant_time_eq(token_buf, hdr_len, expected, expected_len)) {
     httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     return ESP_FAIL;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(g_ota_mutex);
+    if (g_reboot_scheduled) {
+      httpd_resp_set_status(req, "409 Conflict");
+      httpd_resp_set_type(req, "application/json");
+      httpd_resp_send(req, "{\"error\":\"OTA reboot already pending\"}\n", HTTPD_RESP_USE_STRLEN);
+      return ESP_FAIL;
+    }
   }
 
   if (req->content_len <= 0) {
@@ -242,25 +295,41 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
     return ESP_FAIL;
   }
 
-  char resp[128];
-  const int n = std::snprintf(resp, sizeof(resp),
-                              "{\"status\":\"ok\",\"next_partition\":\"%s\",\"rebooting\":true}\n",
-                              update_part->label);
-  httpd_resp_set_type(req, "application/json");
-  if (n > 0) {
-    httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
-  } else {
-    httpd_resp_send(req, "{\"status\":\"ok\",\"rebooting\":true}\n", HTTPD_RESP_USE_STRLEN);
+  bool reboot_armed = false;
+  {
+    std::lock_guard<std::mutex> lock(g_ota_mutex);
+    if (!g_reboot_timer) {
+      esp_timer_create_args_t args{};
+      args.callback = reboot_timer_cb;
+      args.name = "ota_reboot";
+      esp_err_t timer_err = esp_timer_create(&args, &g_reboot_timer);
+      if (timer_err != ESP_OK) {
+        ESP_LOGE(kTag, "esp_timer_create(ota_reboot) failed: %s", esp_err_to_name(timer_err));
+      }
+    }
+    if (g_reboot_timer) {
+      esp_err_t start_err = esp_timer_start_once(g_reboot_timer, 1000 * 1000ULL);
+      if (start_err == ESP_OK) {
+        g_reboot_scheduled = true;
+        reboot_armed = true;
+      } else {
+        ESP_LOGE(kTag, "esp_timer_start_once(ota_reboot) failed: %s", esp_err_to_name(start_err));
+      }
+    }
   }
 
-  if (!g_reboot_timer) {
-    esp_timer_create_args_t args{};
-    args.callback = reboot_timer_cb;
-    args.name = "ota_reboot";
-    esp_timer_create(&args, &g_reboot_timer);
-  }
-  if (g_reboot_timer) {
-    esp_timer_start_once(g_reboot_timer, 1000 * 1000ULL);
+  char resp[128];
+  const int n = std::snprintf(resp, sizeof(resp),
+                              "{\"status\":\"ok\",\"next_partition\":\"%s\",\"rebooting\":%s}\n",
+                              update_part->label, reboot_armed ? "true" : "false");
+  httpd_resp_set_type(req, "application/json");
+  if (n > 0 && static_cast<size_t>(n) < sizeof(resp)) {
+    httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+  } else {
+    httpd_resp_send(req,
+                    reboot_armed ? "{\"status\":\"ok\",\"rebooting\":true}\n"
+                                 : "{\"status\":\"ok\",\"rebooting\":false}\n",
+                    HTTPD_RESP_USE_STRLEN);
   }
   return ESP_OK;
 }

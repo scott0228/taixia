@@ -65,7 +65,8 @@ class MatterAcBridge {
   bool has_last_synced_ = false;
   AirConditionerState last_synced_{};
   // Settle window after a Matter-originated write before AC status is pushed back.
-  MatterSyncPolicy sync_policy_{1500};
+  static constexpr uint32_t kWriteSettleMs = 1500;
+  MatterSyncPolicy sync_policy_{kWriteSettleMs};
   // Deduplicates EnsureDeadband() cascading a setpoint write onto its paired setpoint.
   SetpointDeduplicator setpoint_dedup_{100};
   bool deferred_sync_armed_ = false;

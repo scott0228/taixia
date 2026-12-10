@@ -138,7 +138,15 @@ void test_parse_rejects_invalid_and_unknown_only_frames() {
   st.eco = true;
   st.boost = true;
 
-  // Wrong SA_ID
+  // Hitachi units echo SA_ID_ALL (0x00) in 0x08 full-status responses
+  auto sa_all_status = make_status_frame({{kSvcPower, 0x00, 0x01}, {kSvcIndoorTemp, 0x00, 26}});
+  sa_all_status[1] = kSaIdAll;
+  sa_all_status.back() = calc_checksum(sa_all_status.data(), sa_all_status.size() - 1);
+  AirConditionerState st_all{};
+  assert(parse_status_frame(sa_all_status.data(), sa_all_status.size(), st_all));
+  assert(st_all.valid && st_all.power && st_all.has_indoor_temp && st_all.indoor_temp_c == 26);
+
+  // Wrong SA_ID (e.g. dehumidifier 0x04)
   auto bad_sa = make_status_frame({{kSvcPower, 0x00, 0x00}});
   bad_sa[1] = 0x04;
   bad_sa.back() = calc_checksum(bad_sa.data(), bad_sa.size() - 1);
