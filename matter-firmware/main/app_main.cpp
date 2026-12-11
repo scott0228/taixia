@@ -1,4 +1,6 @@
 #include <atomic>
+#include <cstdio>
+#include <cstring>
 
 #include <app/server/CommissioningWindowManager.h>
 #include <app/server/Server.h>
@@ -7,11 +9,14 @@
 #include <esp_event.h>
 #include <esp_log.h>
 #include <esp_matter.h>
+#include <esp_matter_providers.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <nvs_flash.h>
 #include <platform/CHIPDeviceLayer.h>
+#include <platform/ESP32/ConfigurationManagerImpl.h>
+#include <platform/internal/GenericDeviceInstanceInfoProvider.h>
 
 #include "http_ota.h"
 #include "matter_ac_bridge.h"
@@ -25,8 +30,42 @@ namespace {
 constexpr const char *kTag = "taixia.main";
 constexpr uint16_t kCommissioningTimeoutSec = 300;
 
+static_assert(sizeof(CONFIG_TAIXIA_VENDOR_NAME) - 1 <= 32,
+              "CONFIG_TAIXIA_VENDOR_NAME exceeds Matter 32-byte limit");
+static_assert(sizeof(CONFIG_TAIXIA_PRODUCT_NAME) - 1 <= 32,
+              "CONFIG_TAIXIA_PRODUCT_NAME exceeds Matter 32-byte limit");
+
+CHIP_ERROR copy_matter_string(char *buf, size_t buf_size, const char *src) {
+  const size_t len = std::strlen(src);
+  if (len + 1 > buf_size) {
+    return CHIP_ERROR_BUFFER_TOO_SMALL;
+  }
+  std::memcpy(buf, src, len + 1);
+  return CHIP_NO_ERROR;
+}
+
+class TaiXiaDeviceInstanceInfoProvider final
+    : public chip::DeviceLayer::Internal::GenericDeviceInstanceInfoProvider<
+          chip::DeviceLayer::Internal::ESP32Config> {
+ public:
+  TaiXiaDeviceInstanceInfoProvider()
+      : GenericDeviceInstanceInfoProvider(
+            chip::DeviceLayer::ConfigurationManagerImpl::GetDefaultInstance()) {}
+
+  CHIP_ERROR GetVendorName(char *buf, size_t buf_size) override {
+    return copy_matter_string(buf, buf_size, CONFIG_TAIXIA_VENDOR_NAME);
+  }
+  CHIP_ERROR GetProductName(char *buf, size_t buf_size) override {
+    return copy_matter_string(buf, buf_size, CONFIG_TAIXIA_PRODUCT_NAME);
+  }
+  CHIP_ERROR GetProductLabel(char *buf, size_t buf_size) override {
+    return copy_matter_string(buf, buf_size, CONFIG_TAIXIA_PRODUCT_NAME);
+  }
+};
+
 taixia::TaiXiaUart g_uart;
 taixia::MatterAcBridge g_bridge;
+TaiXiaDeviceInstanceInfoProvider g_device_instance_info_provider;
 std::atomic<bool> g_has_ipv4{false};
 std::atomic<bool> g_matter_started{false};
 
@@ -191,6 +230,9 @@ extern "C" void app_main() {
 
   // Create Matter node (Endpoint 0) & register Hitachi AC endpoints (EP 1..10).
   node::config_t node_config;
+  std::snprintf(node_config.root_node.basic_information.node_label,
+                sizeof(node_config.root_node.basic_information.node_label),
+                "%s", CONFIG_TAIXIA_NODE_LABEL);
   node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);
   if (!node) {
     ESP_LOGE(kTag, "Failed to create Matter node");
@@ -198,6 +240,10 @@ extern "C" void app_main() {
   }
 
   ESP_ERROR_CHECK(g_bridge.init(node, &g_uart));
+
+#if CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER
+  esp_matter::set_custom_device_instance_info_provider(&g_device_instance_info_provider);
+#endif
 
   // Start Matter stack before starting UART polling so ScheduleLambda is ready.
   err = esp_matter::start(app_event_cb);
