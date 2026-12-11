@@ -118,9 +118,10 @@ bool TaiXiaUart::probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilit
   uart_flush_input(port);
   accumulator_.clear();
 
+  bool got_status = false;
   for (int round = 0; round < 2 && now_ms() - deadline_start < timeout_ms; ++round) {
     // Step 1: 0x00 SA Register (brand + model + service list)
-    if (!out_caps.from_service_list) {
+    if (!out_caps.from_service_list || out_caps.brand[0] == '\0') {
       ESP_LOGI(kTag, "Probing AC via TaiSEIA 0x00 Register (round %d)...", round + 1);
       send_raw_frame(build_register_frame());
       wait_frames(1000, [&](const std::vector<uint8_t> &frame, uint32_t ts) {
@@ -138,6 +139,7 @@ bool TaiXiaUart::probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilit
         if (is_status_frame_header(frame)) {
           handle_status_frame(frame, ts);
           merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
+          got_status = true;
         }
         return false;
       });
@@ -161,26 +163,31 @@ bool TaiXiaUart::probe_capabilities(uint32_t timeout_ms, AirConditionerCapabilit
         if (is_status_frame_header(frame)) {
           handle_status_frame(frame, ts);
           merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
+          got_status = true;
         }
         return false;
       });
     }
 
     // Step 3: 0x08 Full Status (initial state + augments/fallback capabilities)
-    if (now_ms() - deadline_start < timeout_ms) {
+    if (!got_status && now_ms() - deadline_start < timeout_ms) {
       send_raw_frame(build_read_status_frame());
-      const bool got_status =
-          wait_frames(1000, [&](const std::vector<uint8_t> &frame, uint32_t ts) {
+      if (wait_frames(1000, [&](const std::vector<uint8_t> &frame, uint32_t ts) {
             if (is_status_frame_header(frame)) {
               handle_status_frame(frame, ts);
               merge_capabilities_from_status_frame(frame.data(), frame.size(), out_caps);
               return true;
             }
             return false;
-          });
-      if (out_caps.detected && (out_caps.from_service_list || got_status)) {
-        break;
+          })) {
+        got_status = true;
       }
+    }
+
+    // Only stop early once we have both the 0x00 register identity/services and initial status.
+    // Otherwise let round 2 retry 0x00 (OTA soft reboots often miss the first 0x00 until 0x08 wakes the bus).
+    if (out_caps.from_service_list && out_caps.brand[0] != '\0' && got_status) {
+      break;
     }
   }
 

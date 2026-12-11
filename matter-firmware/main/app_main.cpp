@@ -32,10 +32,12 @@ constexpr const char *kTag = "taixia.main";
 constexpr uint16_t kCommissioningTimeoutSec = 900;  // 15 min, the Matter default window
 constexpr uint32_t kCapabilityProbeTimeoutMs = 5000;
 constexpr const char *kCapNvsNamespace = "taixia_cap";
-constexpr const char *kCapNvsKey = "caps_v1";
-constexpr uint32_t kCapBlobMagic = 0x54584331u;  // "TXC1"
+constexpr const char *kCapNvsKeyV1 = "caps_v1";
+constexpr const char *kCapNvsKeyV2 = "caps_v2";
+constexpr uint32_t kCapBlobMagicV1 = 0x54584331u;  // "TXC1"
+constexpr uint32_t kCapBlobMagicV2 = 0x54584332u;  // "TXC2"
 
-struct StoredCapabilities {
+struct StoredCapabilitiesV1 {
   uint32_t magic;
   uint8_t flags1;
   uint8_t flags2;
@@ -45,24 +47,32 @@ struct StoredCapabilities {
   int16_t max_temp_c;
 };
 
-StoredCapabilities pack_capabilities(const taixia::AirConditionerCapabilities &c) {
-  StoredCapabilities s{};
-  s.magic = kCapBlobMagic;
-  s.flags1 = (c.detected ? (1u << 0) : 0) | (c.from_service_list ? (1u << 1) : 0) |
-             (c.mode_cool ? (1u << 2) : 0) | (c.mode_dry ? (1u << 3) : 0) |
-             (c.mode_fan_only ? (1u << 4) : 0) | (c.mode_auto ? (1u << 5) : 0) |
-             (c.mode_heat ? (1u << 6) : 0) | (c.fan_speed ? (1u << 7) : 0);
-  s.flags2 = (c.swing_vertical ? (1u << 0) : 0) | (c.swing_horizontal ? (1u << 1) : 0) |
-             (c.indoor_humidity ? (1u << 2) : 0) | (c.outdoor_temp ? (1u << 3) : 0) |
-             (c.error_code ? (1u << 4) : 0) | (c.eco ? (1u << 5) : 0) |
-             (c.boost ? (1u << 6) : 0) | (c.mildew_proof ? (1u << 7) : 0);
-  s.flags3 = (c.frost_wash ? (1u << 0) : 0) | (c.beeper ? (1u << 1) : 0);
-  s.min_temp_c = c.min_temp_c;
-  s.max_temp_c = c.max_temp_c;
+struct StoredCapabilitiesV2 {
+  StoredCapabilitiesV1 base;
+  char brand[sizeof(taixia::AirConditionerCapabilities::brand)];
+  char model[sizeof(taixia::AirConditionerCapabilities::model)];
+};
+
+StoredCapabilitiesV2 pack_capabilities(const taixia::AirConditionerCapabilities &c) {
+  StoredCapabilitiesV2 s{};
+  s.base.magic = kCapBlobMagicV2;
+  s.base.flags1 = (c.detected ? (1u << 0) : 0) | (c.from_service_list ? (1u << 1) : 0) |
+                  (c.mode_cool ? (1u << 2) : 0) | (c.mode_dry ? (1u << 3) : 0) |
+                  (c.mode_fan_only ? (1u << 4) : 0) | (c.mode_auto ? (1u << 5) : 0) |
+                  (c.mode_heat ? (1u << 6) : 0) | (c.fan_speed ? (1u << 7) : 0);
+  s.base.flags2 = (c.swing_vertical ? (1u << 0) : 0) | (c.swing_horizontal ? (1u << 1) : 0) |
+                  (c.indoor_humidity ? (1u << 2) : 0) | (c.outdoor_temp ? (1u << 3) : 0) |
+                  (c.error_code ? (1u << 4) : 0) | (c.eco ? (1u << 5) : 0) |
+                  (c.boost ? (1u << 6) : 0) | (c.mildew_proof ? (1u << 7) : 0);
+  s.base.flags3 = (c.frost_wash ? (1u << 0) : 0) | (c.beeper ? (1u << 1) : 0);
+  s.base.min_temp_c = c.min_temp_c;
+  s.base.max_temp_c = c.max_temp_c;
+  std::snprintf(s.brand, sizeof(s.brand), "%s", c.brand);
+  std::snprintf(s.model, sizeof(s.model), "%s", c.model);
   return s;
 }
 
-taixia::AirConditionerCapabilities unpack_capabilities(const StoredCapabilities &s) {
+taixia::AirConditionerCapabilities unpack_capabilities_v1(const StoredCapabilitiesV1 &s) {
   auto c = taixia::AirConditionerCapabilities::empty();
   c.detected = (s.flags1 & (1u << 0)) != 0;
   c.from_service_list = (s.flags1 & (1u << 1)) != 0;
@@ -92,14 +102,26 @@ bool load_cached_capabilities(taixia::AirConditionerCapabilities &out) {
   if (nvs_open(kCapNvsNamespace, NVS_READONLY, &h) != ESP_OK) {
     return false;
   }
-  StoredCapabilities blob{};
-  size_t len = sizeof(blob);
-  const esp_err_t err = nvs_get_blob(h, kCapNvsKey, &blob, &len);
+  StoredCapabilitiesV2 blob2{};
+  size_t len2 = sizeof(blob2);
+  if (nvs_get_blob(h, kCapNvsKeyV2, &blob2, &len2) == ESP_OK && len2 == sizeof(blob2) &&
+      blob2.base.magic == kCapBlobMagicV2) {
+    nvs_close(h);
+    out = unpack_capabilities_v1(blob2.base);
+    blob2.brand[sizeof(blob2.brand) - 1] = '\0';
+    blob2.model[sizeof(blob2.model) - 1] = '\0';
+    std::memcpy(out.brand, blob2.brand, sizeof(out.brand));
+    std::memcpy(out.model, blob2.model, sizeof(out.model));
+    return out.detected;
+  }
+  StoredCapabilitiesV1 blob1{};
+  size_t len1 = sizeof(blob1);
+  const esp_err_t err = nvs_get_blob(h, kCapNvsKeyV1, &blob1, &len1);
   nvs_close(h);
-  if (err != ESP_OK || len != sizeof(blob) || blob.magic != kCapBlobMagic) {
+  if (err != ESP_OK || len1 != sizeof(blob1) || blob1.magic != kCapBlobMagicV1) {
     return false;
   }
-  out = unpack_capabilities(blob);
+  out = unpack_capabilities_v1(blob1);
   return out.detected;
 }
 
@@ -108,8 +130,8 @@ void save_cached_capabilities(const taixia::AirConditionerCapabilities &caps) {
   if (nvs_open(kCapNvsNamespace, NVS_READWRITE, &h) != ESP_OK) {
     return;
   }
-  const StoredCapabilities blob = pack_capabilities(caps);
-  if (nvs_set_blob(h, kCapNvsKey, &blob, sizeof(blob)) == ESP_OK) {
+  const StoredCapabilitiesV2 blob = pack_capabilities(caps);
+  if (nvs_set_blob(h, kCapNvsKeyV2, &blob, sizeof(blob)) == ESP_OK) {
     nvs_commit(h);
   }
   nvs_close(h);
@@ -327,18 +349,31 @@ extern "C" void app_main() {
     // and this boot only got 0x08 status, keep the cached capability flags.
     if (has_cached && cached_caps.from_service_list && !probed_caps.from_service_list) {
       effective_caps = cached_caps;
+      if (probed_caps.brand[0] != '\0') {
+        std::memcpy(effective_caps.brand, probed_caps.brand, sizeof(effective_caps.brand));
+        std::memcpy(effective_caps.model, probed_caps.model, sizeof(effective_caps.model));
+      }
       ESP_LOGI(kTag, "Kept cached 0x00/0x07 AC capabilities over 0x08-only probe");
     } else {
       effective_caps = probed_caps;
-      if (!has_cached || !cached_caps.equal_features(probed_caps)) {
-        save_cached_capabilities(probed_caps);
-        ESP_LOGI(kTag, "Saved updated AC capabilities to NVS");
+      if (effective_caps.brand[0] == '\0' && has_cached && cached_caps.brand[0] != '\0') {
+        std::memcpy(effective_caps.brand, cached_caps.brand, sizeof(effective_caps.brand));
+        std::memcpy(effective_caps.model, cached_caps.model, sizeof(effective_caps.model));
       }
+    }
+    const bool identity_changed =
+        !has_cached || std::strcmp(cached_caps.brand, effective_caps.brand) != 0 ||
+        std::strcmp(cached_caps.model, effective_caps.model) != 0;
+    if (!has_cached || !cached_caps.equal_features(effective_caps) || identity_changed) {
+      save_cached_capabilities(effective_caps);
+      ESP_LOGI(kTag, "Saved updated AC capabilities to NVS");
     }
   } else if (has_cached) {
     effective_caps = cached_caps;
-    std::memcpy(effective_caps.brand, probed_caps.brand, sizeof(effective_caps.brand));
-    std::memcpy(effective_caps.model, probed_caps.model, sizeof(effective_caps.model));
+    if (probed_caps.brand[0] != '\0') {
+      std::memcpy(effective_caps.brand, probed_caps.brand, sizeof(effective_caps.brand));
+      std::memcpy(effective_caps.model, probed_caps.model, sizeof(effective_caps.model));
+    }
     std::memcpy(effective_caps.services_hex, probed_caps.services_hex,
                 sizeof(effective_caps.services_hex));
     ESP_LOGI(kTag, "Loaded cached AC capabilities from NVS");
