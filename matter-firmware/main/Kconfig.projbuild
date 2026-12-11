@@ -1,5 +1,17 @@
 menu "TaiXia Matter Air Conditioner Configuration"
 
+    config TAIXIA_VENDOR_NAME
+        string "Matter Vendor Name (BasicInformation, max 32 bytes)"
+        default "Hitachi"
+
+    config TAIXIA_PRODUCT_NAME
+        string "Matter Product Name (BasicInformation, max 32 bytes)"
+        default "Hitachi AC"
+
+    config TAIXIA_NODE_LABEL
+        string "Matter Node Label default (BasicInformation, max 32 bytes)"
+        default "Hitachi AC"
+
     config TAIXIA_UART_PORT
         int "UART port number"
         default 1
