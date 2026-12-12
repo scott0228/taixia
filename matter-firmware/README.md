@@ -40,6 +40,10 @@
 
 冷氣端為 JST PAP-04-V 4-pin 插座（腳位定義見根目錄 `README.md`），以下為本韌體預設腳位（UART1，可於 `menuconfig` 修改）：
 
+![ESP32-C3 SuperMini 腳位圖](../pictures/esp32-c3-supermini-pinout.jpeg)
+
+> ⚠️ 此腳位圖將 TX / RX 標反了：依 Espressif《ESP32-C3 Series Datasheet》v2.5 的 IO MUX 表，**GPIO20 為 U0RXD、GPIO21 為 U0TXD**。本韌體（UART1）同樣以 **GPIO21 為 TX、GPIO20 為 RX**，請以下表為準。
+
 | ESP32-C3 SuperMini | 方向 | 冷氣 4-pin | 備註 |
 | :--- | :---: | :--- | :--- |
 | 5V | ← | Pin 1（5V） | 由冷氣供電 |
