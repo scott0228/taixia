@@ -8,6 +8,8 @@ ESPHome TaiXia Custom Component
 
 ## Hardware
 
+ESP32-C3 SuperMini 接線、5V 電平轉換與材料清單：[docs/wiring.md](docs/wiring.md)
+
 ### UART Port
 
 Hitachi JST PAP-04-V
