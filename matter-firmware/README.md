@@ -36,6 +36,28 @@
 
 ---
 
+## 硬體接線（ESP32-C3 SuperMini ↔ 日立 TaiSEIA 4-pin）
+
+冷氣端為 JST PAP-04-V 4-pin 插座（腳位定義見根目錄 `README.md`），以下為本韌體預設腳位（UART1，可於 `menuconfig` 修改）：
+
+| ESP32-C3 SuperMini | 方向 | 冷氣 4-pin | 備註 |
+| :--- | :---: | :--- | :--- |
+| 5V | ← | Pin 1（5V） | 由冷氣供電 |
+| GND | — | Pin 2（GND） | 共地 |
+| GPIO21（UART TX） | → | Pin 3（冷氣 Rx） | 3.3 V 輸出 |
+| GPIO20（UART RX） | ← | Pin 4（冷氣 Tx） | ⚠️ **必須經 level shifter 或分壓降至 3.3 V** |
+
+> ⚠️ **電壓注意**：冷氣 Pin 4（Tx）為 **5 V 邏輯**，ESP32-C3 的 GPIO 並非 5 V tolerant，**不可直接連接**。依據 Espressif《ESP32-C3 Series Datasheet》v2.5：
+> - **Table 5-4 DC Characteristics**：`VIH` 最大值為 `VDD + 0.3 V`，SuperMini 的 VDD 為 3.3 V，即 GPIO 輸入上限約 **3.6 V**
+> - **Table 5-1 Absolute Maximum Ratings**：電源腳允許電壓 `−0.3 ~ 3.6 V`，超過可能造成永久損壞
+>
+> 可使用 BSS138 等雙向 level shifter 模組，或以電阻分壓（例如串 10 kΩ、對地 20 kΩ，5 V × 20/30 ≈ 3.3 V）。
+> 反方向 GPIO21 輸出 3.3 V 給冷氣 Pin 3，一般可被 5 V 邏輯判為 high；若冷氣端無法辨識，再於此線加上 level shifter。
+>
+> 註：ESPHome 範例 YAML 使用 `GPIO0` / `GPIO1`，與本韌體預設腳位不同，從 ESPHome 切換過來時請確認接線。
+
+---
+
 ## 建置與首次 USB 燒錄
 
 > ⚠️ **首次從 ESPHome 切換至本韌體必須透過 USB 燒錄**（因分區表結構不同，無法透過 ESPHome OTA 直刷）。完成首次燒錄後，後續版本更新全部走區網 HTTP OTA。
