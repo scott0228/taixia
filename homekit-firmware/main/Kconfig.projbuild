@@ -1,0 +1,26 @@
+menu "TaiXia HomeKit Air Conditioner Configuration"
+
+    config TAIXIA_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+        help
+            Wi-Fi network the accessory joins. Leave empty in the repository;
+            set it locally with idf.py menuconfig.
+
+    config TAIXIA_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config TAIXIA_HAP_SETUP_CODE
+        string "HomeKit setup code (xxx-xx-xxx)"
+        default "238-04-195"
+
+    config TAIXIA_HAP_SETUP_ID
+        string "HomeKit setup ID (4 alphanumeric characters)"
+        default "TXAC"
+
+    config TAIXIA_BRIDGE_NAME
+        string "HomeKit bridge name"
+        default "TaiXia 冷氣"
+
+endmenu

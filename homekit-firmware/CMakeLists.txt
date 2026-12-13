@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.16)
+
+set(PROJECT_VER "1.0.0")
+set(PROJECT_VER_NUMBER 1)
+
+set(HAP_SDK_DIR ${CMAKE_CURRENT_LIST_DIR}/third_party/esp-homekit-sdk)
+set(EXTRA_COMPONENT_DIRS
+    ${HAP_SDK_DIR}/components
+    ${HAP_SDK_DIR}/components/homekit)
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+project(taixia-homekit)

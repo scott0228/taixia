@@ -1,0 +1,3 @@
+[submodule "homekit-firmware/third_party/esp-homekit-sdk"]
+	path = homekit-firmware/third_party/esp-homekit-sdk
+	url = https://github.com/espressif/esp-homekit-sdk
