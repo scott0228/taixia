@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Build and run host-side unit tests; works from any cwd.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CORE="$DIR/../taixia_core"
+OUT="${TMPDIR:-/tmp}"
+
+run() {
+  local name="$1"; shift
+  clang++ -std=c++17 -Wall -Wextra -Werror -I "$CORE" "$@" "$DIR/$name.cpp" -o "$OUT/$name"
+  "$OUT/$name"
+}
+
+run test_taixia_codec "$CORE/taixia_codec.cpp"
+run test_sync_policy "$CORE/sync_policy.cpp"

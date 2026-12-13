@@ -3,9 +3,6 @@ idf_component_register(
         "app_main.cpp"
         "http_ota.cpp"
         "matter_ac_bridge.cpp"
-        "sync_policy.cpp"
-        "taixia_codec.cpp"
-        "taixia_uart.cpp"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -17,6 +14,7 @@ idf_component_register(
         nvs_flash
         app_update
         esp_matter
+        taixia_core
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE "-DCHIP_HAVE_CONFIG_H")

@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+        "sync_policy.cpp"
+        "taixia_codec.cpp"
+        "taixia_uart.cpp"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        driver
+        esp_timer
+)

@@ -113,17 +113,8 @@ curl -X POST http://<device-ip>/ota \
 
 ## 單元測試（本機 macOS 執行）
 
-驗證 TaiSEIA 封包編碼、XOR checksum、蜂鳴器反相、擺風優先邏輯與非阻塞斷幀重同步：
+驗證 TaiSEIA 封包編碼、XOR checksum、蜂鳴器反相、擺風優先邏輯、非阻塞斷幀重同步，以及同步策略（FanControl 百分比對應、Matter 寫入後強制完整同步、UART 狀態回應期間禁止寫入）：
 
 ```bash
-clang++ -std=c++17 -Wall -Wextra -Werror -I matter-firmware/main \
-  matter-firmware/main/taixia_codec.cpp \
-  matter-firmware/tests/test_taixia_codec.cpp \
-  -o /tmp/test_taixia_codec && /tmp/test_taixia_codec
-
-# 同步策略：FanControl 百分比對應、Matter 寫入後強制完整同步、UART 狀態回應期間禁止寫入
-clang++ -std=c++17 -Wall -Wextra -Werror -I matter-firmware/main \
-  matter-firmware/main/sync_policy.cpp \
-  matter-firmware/tests/test_sync_policy.cpp \
-  -o /tmp/test_sync_policy && /tmp/test_sync_policy
+bash firmware-common/tests/run_tests.sh
 ```
