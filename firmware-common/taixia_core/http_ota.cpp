@@ -34,6 +34,7 @@ void *g_status_extra_ctx = nullptr;
 esp_timer_handle_t g_confirm_timer = nullptr;
 bool g_confirm_scheduled = false;
 esp_timer_handle_t g_reboot_timer = nullptr;
+esp_timer_handle_t g_unconfirmed_timer = nullptr;
 bool g_reboot_scheduled = false;
 
 const char *mode_to_str(AcMode mode) {
@@ -106,6 +107,20 @@ void confirm_timer_cb(void *) {
     ESP_LOGI(kTag, "OTA firmware confirmed valid; rollback cancelled.");
   } else {
     ESP_LOGW(kTag, "esp_ota_mark_app_valid_cancel_rollback returned: %s", esp_err_to_name(err));
+  }
+}
+
+bool running_image_pending_verify() {
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+  return running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
+         state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+void unconfirmed_timer_cb(void *) {
+  if (running_image_pending_verify()) {
+    ESP_LOGE(kTag, "OTA image still unconfirmed; rebooting so the bootloader rolls back");
+    esp_restart();
   }
 }
 
@@ -432,6 +447,7 @@ esp_err_t start_http_ota_server(const TaiXiaUart *uart, StatusExtraFn extra, voi
   esp_err_t err = httpd_start(&g_server, &cfg);
   if (err != ESP_OK) {
     ESP_LOGE(kTag, "httpd_start failed: %s", esp_err_to_name(err));
+    g_server = nullptr;
     return err;
   }
 
@@ -485,6 +501,26 @@ void schedule_ota_rollback_confirm() {
           static_cast<uint64_t>(CONFIG_TAIXIA_OTA_CONFIRM_DELAY_SEC) * 1000000ULL) == ESP_OK) {
     g_confirm_scheduled = true;
   }
+}
+
+void schedule_unconfirmed_ota_reboot(uint32_t timeout_sec) {
+  std::lock_guard<std::mutex> lock(g_ota_mutex);
+  if (g_unconfirmed_timer || !running_image_pending_verify()) {
+    return;
+  }
+  esp_timer_create_args_t args{};
+  args.callback = unconfirmed_timer_cb;
+  args.name = "ota_unconfirmed";
+  if (esp_timer_create(&args, &g_unconfirmed_timer) != ESP_OK) {
+    g_unconfirmed_timer = nullptr;
+    return;
+  }
+  if (esp_timer_start_once(g_unconfirmed_timer, static_cast<uint64_t>(timeout_sec) * 1000000ULL) != ESP_OK) {
+    ESP_LOGE(kTag, "failed to start unconfirmed-OTA reboot timer");
+    return;
+  }
+  ESP_LOGI(kTag, "Pending-verify image: will reboot to roll back if unconfirmed after %u s",
+           static_cast<unsigned>(timeout_sec));
 }
 
 }  // namespace taixia

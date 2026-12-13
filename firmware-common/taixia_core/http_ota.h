@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 #include "esp_err.h"
 
@@ -24,5 +25,10 @@ esp_err_t start_http_ota_server(const TaiXiaUart *uart, StatusExtraFn extra = nu
 // If the running OTA image is in ESP_OTA_IMG_PENDING_VERIFY state, schedules a one-shot
 // timer (CONFIG_TAIXIA_OTA_CONFIRM_DELAY_SEC) to confirm it valid and cancel rollback.
 void schedule_ota_rollback_confirm();
+
+// If the running image is ESP_OTA_IMG_PENDING_VERIFY, starts a one-shot timer; when it fires and
+// the image is still not confirmed (schedule_ota_rollback_confirm() did not run), logs and calls
+// esp_restart() so the bootloader rolls back. Confirming makes the timer a no-op. Call at boot.
+void schedule_unconfirmed_ota_reboot(uint32_t timeout_sec);
 
 }  // namespace taixia

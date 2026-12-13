@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <esp_app_desc.h>
 #include <esp_err.h>
 #include <esp_event.h>
 #include <esp_log.h>
@@ -20,10 +21,15 @@
 #include "sdkconfig.h"
 #include "taixia_uart.h"
 
+static_assert(sizeof(CONFIG_TAIXIA_WIFI_SSID) > 1,
+              "Wi-Fi SSID is empty: set TaiXia HomeKit -> Wi-Fi SSID in menuconfig (idf.py menuconfig)");
+
 namespace {
 
 constexpr const char *kTag = "taixia.hk";
 constexpr uint32_t kCapabilityProbeTimeoutMs = 5000;
+// A pending-verify image that never gets confirmed reboots so the bootloader rolls back.
+constexpr uint32_t kUnconfirmedOtaRebootSec = 300;
 
 taixia::TaiXiaUart g_uart;
 taixia::HomeKitAcBridge g_bridge;
@@ -32,11 +38,13 @@ std::atomic<bool> g_hap_started{false};
 std::atomic<bool> g_ota_started{false};
 
 // Called from the IP event and right after hap_start(); acts once both hold.
+// Rollback is confirmed only once the status/OTA server is actually listening;
+// on failure the flag is reset so the next IP event retries.
 void maybe_mark_ready() {
-  if (!g_has_ip.load(std::memory_order_acquire) || !g_hap_started.load(std::memory_order_acquire)) {
+  if (!g_has_ip.load() || !g_hap_started.load()) {
     return;
   }
-  if (!g_ota_started.exchange(true, std::memory_order_acq_rel)) {
+  if (!g_ota_started.exchange(true)) {
     const esp_err_t err = taixia::start_http_ota_server(
         &g_uart,
         [](char *b, size_t n, void *c) {
@@ -44,7 +52,10 @@ void maybe_mark_ready() {
         },
         &g_bridge);
     if (err != ESP_OK) {
-      ESP_LOGE(kTag, "HTTP OTA server start failed: %s", esp_err_to_name(err));
+      ESP_LOGE(kTag, "HTTP OTA server start failed: %s; not confirming OTA, will retry on next IP event",
+               esp_err_to_name(err));
+      g_ota_started.store(false);
+      return;
     }
   }
   taixia::schedule_ota_rollback_confirm();
@@ -57,13 +68,13 @@ void wifi_event_handler(void *, esp_event_base_t base, int32_t id, void *) {
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
     taixia::apply_supermini_wifi_fixes();
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-    g_has_ip.store(false, std::memory_order_release);
+    g_has_ip.store(false);
     ESP_LOGW(kTag, "wifi disconnected, retrying");
     esp_wifi_connect();
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     ESP_LOGI(kTag, "wifi got ip");
     taixia::apply_supermini_wifi_fixes();
-    g_has_ip.store(true, std::memory_order_release);
+    g_has_ip.store(true);
     maybe_mark_ready();
   }
 }
@@ -82,11 +93,6 @@ void start_wifi() {
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
   ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, nullptr));
   ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, nullptr));
-
-  if (CONFIG_TAIXIA_WIFI_SSID[0] == '\0') {
-    ESP_LOGE(kTag, "Wi-Fi SSID is empty: set TAIXIA_WIFI_SSID in menuconfig. Skipping Wi-Fi; device is unusable until configured");
-    return;
-  }
 
   wifi_config_t wifi_cfg = {};
   strlcpy(reinterpret_cast<char *>(wifi_cfg.sta.ssid), CONFIG_TAIXIA_WIFI_SSID, sizeof(wifi_cfg.sta.ssid));
@@ -139,7 +145,7 @@ void add_bridge_accessory() {
   cfg.manufacturer = const_cast<char *>("TaiXia");
   cfg.model = const_cast<char *>("TXBridge1");
   cfg.serial_num = const_cast<char *>("TXAC0001");
-  cfg.fw_rev = const_cast<char *>("1.0.0");
+  cfg.fw_rev = const_cast<char *>(esp_app_get_description()->version);
   cfg.hw_rev = nullptr;
   cfg.pv = const_cast<char *>("1.1.0");
   cfg.identify_routine = bridge_identify;
@@ -173,6 +179,7 @@ extern "C" void app_main() {
   }
   ESP_ERROR_CHECK(err);
 
+  taixia::schedule_unconfirmed_ota_reboot(kUnconfirmedOtaRebootSec);
   start_wifi();
 
   const taixia::AirConditionerCapabilities caps = resolve_and_log_capabilities();
@@ -194,7 +201,7 @@ extern "C" void app_main() {
   rc = hap_start();
   if (rc != HAP_SUCCESS) fatal_hap("hap_start", rc);
   g_bridge.on_hap_started();
-  g_hap_started.store(true, std::memory_order_release);
+  g_hap_started.store(true);
   maybe_mark_ready();
 
   err = g_uart.start([](const taixia::AirConditionerState &st) { g_bridge.notify_ac_state(st); });
@@ -216,7 +223,9 @@ extern "C" void app_main() {
     if (e != ESP_OK) {
       ESP_LOGE(kTag, "erase capability cache failed: %s", esp_err_to_name(e));
     }
-    // Asynchronous; reboots by itself on success.
+    // Asynchronous; reboots by itself on success. Never switch to hap_reset_homekit_data() or
+    // hap_reset_to_factory(): they call esp_wifi_restore() / erase the whole default nvs and
+    // would wipe Matter data and other namespaces.
     if (hap_reset_pairings() != HAP_SUCCESS) {
       ESP_LOGE(kTag, "hap_reset_pairings failed, restarting");
       esp_restart();
