@@ -433,6 +433,8 @@ bool parse_status_frame(const uint8_t *frame, size_t len, AirConditionerState &s
 
   if (has_swing_h_level) {
     next.swing_horizontal = (swing_h_level == 0);
+    next.swing_horizontal_level = swing_h_level;
+    next.has_swing_horizontal_level = true;
   } else if (has_swing_h_flag) {
     next.swing_horizontal = swing_h_flag;
   }

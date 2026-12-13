@@ -6,6 +6,7 @@ idf_component_register(
         "sync_policy.cpp"
         "taixia_codec.cpp"
         "taixia_uart.cpp"
+        "telemetry_history.cpp"
     INCLUDE_DIRS
         "."
     REQUIRES

@@ -45,8 +45,9 @@ taixia::TaiXiaUart g_uart;
 taixia::HomeKitAcBridge g_bridge;
 std::atomic<bool> g_has_ip{false};
 std::atomic<bool> g_hap_started{false};
-// Filled before Wi-Fi starts; lives for the full process lifetime.
+// Filled before Wi-Fi / HAP starts; lives for the full process lifetime.
 taixia::hk::DeviceIdentity g_identity{};
+char g_setup_payload[48] = {};
 
 // Called from the IP event and right after hap_start(); acts once both hold.
 // start_http_ota_server() is mutex-protected and idempotent, so rollback is
@@ -55,12 +56,18 @@ void maybe_mark_ready() {
   if (!g_has_ip.load() || !g_hap_started.load()) {
     return;
   }
+  const taixia::WebUiInfo ui = {
+      .device_name = g_identity.name,
+      .pairing_label = "HomeKit 配對（加入「家庭」App）",
+      .setup_code = CONFIG_TAIXIA_HAP_SETUP_CODE,
+      .setup_payload = g_setup_payload[0] ? g_setup_payload : nullptr,
+  };
   const esp_err_t err = taixia::start_http_ota_server(
       &g_uart,
       [](char *b, size_t n, void *c) {
         return static_cast<const taixia::HomeKitAcBridge *>(c)->write_status_json(b, n);
       },
-      &g_bridge);
+      &g_bridge, &ui);
   if (err != ESP_OK) {
     ESP_LOGE(kTag, "HTTP OTA server start failed: %s; not confirming OTA, will retry on next IP event",
              esp_err_to_name(err));
@@ -180,6 +187,7 @@ void log_setup_payload() {
     ESP_LOGE(kTag, "failed to build setup payload");
     return;
   }
+  std::snprintf(g_setup_payload, sizeof(g_setup_payload), "%s", payload);
   // DIY pairing needs this printed once at boot.
   ESP_LOGI(kTag, "setup payload: %s (code %s)", payload, CONFIG_TAIXIA_HAP_SETUP_CODE);
   free(payload);

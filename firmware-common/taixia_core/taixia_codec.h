@@ -75,6 +75,8 @@ struct AirConditionerState {
 
   bool swing_vertical = false;
   bool swing_horizontal = false;
+  uint8_t swing_horizontal_level = 0;  // TaiSEIA 0x11: 0=swing, 1..5=left75..right75
+  bool has_swing_horizontal_level = false;
   bool eco = false;
   bool boost = false;
   bool mildew_proof = false;

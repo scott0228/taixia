@@ -17,5 +17,6 @@ run() {
 run test_taixia_codec "$CORE/taixia_codec.cpp"
 run test_sync_policy "$CORE/sync_policy.cpp"
 run test_capability_cache "$CORE/capability_cache.cpp" "$CORE/taixia_codec.cpp"
+run test_telemetry_history "$CORE/telemetry_history.cpp"
 SRC_DIR="$HK/tests" run test_homekit_mapping "$HK/main/homekit_mapping.cpp" "$CORE/taixia_codec.cpp"
 SRC_DIR="$HK/tests" run test_device_identity "$HK/main/device_identity.cpp"

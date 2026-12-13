@@ -103,6 +103,7 @@ void test_parse_full_status_and_reset() {
   assert(st.has_outdoor_temp && st.outdoor_temp_c == 33);
   assert(st.swing_vertical == true);
   assert(st.swing_horizontal == false);  // level=3 overrides flag=1
+  assert(st.has_swing_horizontal_level && st.swing_horizontal_level == 3);
   assert(st.eco == true);
   assert(st.boost == true);
   assert(st.mildew_proof == true);
@@ -126,6 +127,7 @@ void test_parse_full_status_and_reset() {
   assert(st.mode == AcMode::kHeat);
   assert(st.outdoor_temp_c == -2);
   assert(st.swing_horizontal == true);
+  assert(st.has_swing_horizontal_level && st.swing_horizontal_level == 0);
   assert(st.eco == false);    // reset!
   assert(st.boost == false);  // reset!
   assert(st.mildew_proof == false);

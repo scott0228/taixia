@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 #include "sync_policy.h"
 #include "taixia_codec.h"
+#include "telemetry_history.h"
 
 namespace taixia {
 
@@ -38,6 +39,8 @@ class TaiXiaUart {
   bool set_fan_speed(FanSpeed speed);
   bool set_swing_vertical(bool enabled);
   bool set_swing_horizontal(bool enabled);
+  // TaiSEIA 0x11: 0=swing, 1=left 75°, 2=left 30°, 3=center, 4=right 30°, 5=right 75°
+  bool set_swing_horizontal_level(uint8_t level);
   bool set_eco(bool enabled);
   bool set_boost(bool enabled);
   bool set_mildew_proof(bool enabled);
@@ -47,6 +50,8 @@ class TaiXiaUart {
 
   // Thread-safe snapshot of latest known AC state and age in ms.
   AirConditionerState get_state(uint32_t *age_ms = nullptr) const;
+  size_t get_history(TelemetryHistory::Sample *out, size_t max_out,
+                     uint32_t *interval_sec = nullptr) const;
 
   struct Diag {
     uint32_t tx_ok = 0;
@@ -63,7 +68,7 @@ class TaiXiaUart {
     kPowerOff,
     kPowerOnAndMode,
     kSingleWrite,
-    kSwingHorizontal,
+    kSwingHorizontalLevel,
     kBeeper,
   };
 
@@ -96,6 +101,7 @@ class TaiXiaUart {
   AirConditionerState state_{};
   AirConditionerCapabilities caps_{};
   Diag diag_{};
+  TelemetryHistory history_{};
   uint32_t last_rx_state_ms_ = 0;
   FrameAccumulator accumulator_;
   StatusPollGate poll_gate_{400};  // ~120ms for a 115-byte frame at 9600bps + AC latency

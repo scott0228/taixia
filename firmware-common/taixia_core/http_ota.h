@@ -10,8 +10,12 @@ namespace taixia {
 class TaiXiaUart;
 
 // Starts the lightweight LAN HTTP server exposing:
-//   GET  /status  - JSON diagnostics (firmware version, partition, heap, RSSI, AC snapshot, optional extra diag fields)
-//   POST /ota     - Streaming OTA update requiring header "X-OTA-Token"
+//   GET  /            - Embedded Traditional Chinese web control & status UI
+//   GET  /status      - JSON diagnostics (firmware version, partition, heap, RSSI, AC snapshot, optional extra diag fields)
+//   GET  /api/info    - Device name & optional pairing metadata for the web UI
+//   GET  /api/history - Recent indoor/outdoor temperature & humidity samples
+//   POST /api/cmd     - Local AC control endpoint (query or form-urlencoded parameters)
+//   POST /ota         - Streaming OTA update requiring header "X-OTA-Token"
 //
 // Optional product-specific fields for the "diag" object of /status.
 // Contract: writes a fragment that begins with a comma (e.g. `,"bridge_cb_count":3,...`),
@@ -19,8 +23,17 @@ class TaiXiaUart;
 // or -1 on error/truncation. On -1 the core logs a warning and omits the fragment.
 // The core provides a 320-byte buffer. A nullptr StatusExtraFn inserts nothing.
 using StatusExtraFn = int (*)(char *buf, size_t len, void *ctx);
-esp_err_t start_http_ota_server(const TaiXiaUart *uart, StatusExtraFn extra = nullptr,
-                                void *ctx = nullptr);
+
+// Optional metadata displayed in the web UI (strings are copied on start).
+struct WebUiInfo {
+  const char *device_name = nullptr;
+  const char *pairing_label = nullptr;
+  const char *setup_code = nullptr;
+  const char *setup_payload = nullptr;
+};
+
+esp_err_t start_http_ota_server(TaiXiaUart *uart, StatusExtraFn extra = nullptr,
+                                void *ctx = nullptr, const WebUiInfo *ui = nullptr);
 
 // If the running OTA image is in ESP_OTA_IMG_PENDING_VERIFY state, schedules a one-shot
 // timer (CONFIG_TAIXIA_OTA_CONFIRM_DELAY_SEC) to confirm it valid and cancel rollback.

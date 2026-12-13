@@ -287,7 +287,12 @@ bool TaiXiaUart::set_swing_vertical(bool enabled) {
 }
 
 bool TaiXiaUart::set_swing_horizontal(bool enabled) {
-  return enqueue(Command{CmdType::kSwingHorizontal, kSvcSwingHorizontal, static_cast<uint16_t>(enabled ? 1 : 0)});
+  return set_swing_horizontal_level(enabled ? 0 : 3);
+}
+
+bool TaiXiaUart::set_swing_horizontal_level(uint8_t level) {
+  if (level > 5) return false;
+  return enqueue(Command{CmdType::kSwingHorizontalLevel, kSvcSwingHorizontalLevel, level});
 }
 
 bool TaiXiaUart::set_eco(bool enabled) {
@@ -324,6 +329,19 @@ AirConditionerState TaiXiaUart::get_state(uint32_t *age_ms) const {
     xSemaphoreGive(state_mutex_);
   }
   return copy;
+}
+
+size_t TaiXiaUart::get_history(TelemetryHistory::Sample *out, size_t max_out,
+                               uint32_t *interval_sec) const {
+  if (interval_sec) {
+    *interval_sec = history_.interval_sec();
+  }
+  size_t n = 0;
+  if (state_mutex_ && xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    n = history_.snapshot(out, max_out);
+    xSemaphoreGive(state_mutex_);
+  }
+  return n;
 }
 
 TaiXiaUart::Diag TaiXiaUart::get_diag() const {
@@ -445,6 +463,7 @@ void TaiXiaUart::handle_status_frame(const std::vector<uint8_t> &frame, uint32_t
     if (updated) {
       state_ = next_state;
       last_rx_state_ms_ = ts;
+      history_.record(next_state, ts);
     }
     xSemaphoreGive(state_mutex_);
   }
@@ -488,11 +507,12 @@ void TaiXiaUart::task_loop() {
         case CmdType::kSingleWrite:
           send_write_and_wait_ack(build_write_frame(cmd.service_id, cmd.value));
           break;
-        case CmdType::kSwingHorizontal:
-          send_write_and_wait_ack(build_write_frame(kSvcSwingHorizontal, cmd.value ? 1 : 0));
-          send_write_and_wait_ack(
-              build_write_frame(kSvcSwingHorizontalLevel, cmd.value ? 0 : 3));
+        case CmdType::kSwingHorizontalLevel: {
+          const uint16_t lvl = cmd.value;
+          send_write_and_wait_ack(build_write_frame(kSvcSwingHorizontal, lvl == 0 ? 1 : 0));
+          send_write_and_wait_ack(build_write_frame(kSvcSwingHorizontalLevel, lvl));
           break;
+        }
         case CmdType::kBeeper:
           send_write_and_wait_ack(build_beeper_frame(cmd.value != 0));
           break;
