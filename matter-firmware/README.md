@@ -107,6 +107,7 @@ curl -X POST http://<device-ip>/ota \
 ```
 
 - 升級完成後裝置會在 1 秒後自動重啟並切換至另一 OTA 分區，**所有 Matter 配對與 Wi-Fi 設定皆保存在 NVS 中不會遺失**。
+- **與 HomeKit 版互刷**：兩版使用相同的分區表與回滾設定，可直接以 `POST /ota` 在 Matter 版與 [HomeKit 版](../homekit-firmware/README.md) 之間互刷（HomeKit 版不讀寫 Matter 配對資料，刷回後原 Matter 配件不需重新配對）。
 - 若新版本啟動異常無法連網並穩定運作 30 秒，Bootloader 會在下次重啟時**自動回滾**至上一個正常分區。
 
 ---
