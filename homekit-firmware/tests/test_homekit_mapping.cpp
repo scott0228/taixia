@@ -223,6 +223,20 @@ void test_contact_state_for() {
   assert(contact_state_for(s) == 0);
 }
 
+void test_should_apply_threshold_write() {
+  // Cool mode: only CoolingThreshold writes count, even when equal to reported.
+  assert(should_apply_threshold_write(true, kTargetCool, 25, 25));
+  assert(!should_apply_threshold_write(false, kTargetCool, 25, 24));
+  // Heat mode: only HeatingThreshold writes count.
+  assert(should_apply_threshold_write(false, kTargetHeat, 22, 22));
+  assert(!should_apply_threshold_write(true, kTargetHeat, 22, 24));
+  // Auto: the write that differs from the reported value wins; the echo is ignored.
+  assert(should_apply_threshold_write(true, kTargetAuto, 25, 24));
+  assert(should_apply_threshold_write(false, kTargetAuto, 22, 24));
+  assert(!should_apply_threshold_write(true, kTargetAuto, 24, 24));
+  assert(!should_apply_threshold_write(false, kTargetAuto, 24, 24));
+}
+
 }  // namespace
 
 int main() {
@@ -246,6 +260,7 @@ int main() {
   test_clamp_setpoint();
   test_accessory_supported();
   test_contact_state_for();
+  test_should_apply_threshold_write();
   std::printf("All homekit_mapping unit tests PASSED.\n");
   return 0;
 }

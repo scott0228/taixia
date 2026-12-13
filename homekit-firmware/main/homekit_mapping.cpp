@@ -120,4 +120,13 @@ bool accessory_supported(Aid aid, const AirConditionerCapabilities &caps) {
 
 uint8_t contact_state_for(const AirConditionerState &s) { return (s.has_error_code && s.error_code != 0) ? 1 : 0; }
 
+bool should_apply_threshold_write(bool is_cooling_threshold, uint8_t target_state, int16_t clamped_c,
+                                  int16_t reported_c) {
+  switch (target_state) {
+    case kTargetCool: return is_cooling_threshold;
+    case kTargetHeat: return !is_cooling_threshold;
+    default: return clamped_c != reported_c;
+  }
+}
+
 }  // namespace taixia::hk

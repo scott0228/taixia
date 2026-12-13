@@ -1,9 +1,11 @@
 #include "homekit_ac_bridge.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
+#include <esp_app_desc.h>
 #include <esp_log.h>
 #include <hap_apple_chars.h>
 #include <hap_apple_servs.h>
@@ -107,7 +109,7 @@ hap_acc_t *HomeKitAcBridge::make_accessory(hk::Aid aid, const char *name) {
   cfg.manufacturer = const_cast<char *>("TaiXia");
   cfg.model = const_cast<char *>("TXAC1");
   cfg.serial_num = serial;
-  cfg.fw_rev = const_cast<char *>("1.0.0");
+  cfg.fw_rev = const_cast<char *>(esp_app_get_description()->version);
   cfg.hw_rev = nullptr;
   cfg.pv = const_cast<char *>("1.1.0");
   cfg.identify_routine = [](hap_acc_t *) { return HAP_SUCCESS; };
@@ -246,7 +248,10 @@ esp_err_t HomeKitAcBridge::init(TaiXiaUart *uart, const AirConditionerCapabiliti
     hap_serv_t *hs = hap_serv_temperature_sensor_create(25.0f);
     if (acc && hs) {
       hap_serv_add_char(hs, hap_char_name_create(const_cast<char *>(aid_name(hk::Aid::kOutdoorTemp))));
-      bind_slot(kSlotOutdoor, hap_serv_get_char_by_uuid(hs, HAP_CHAR_UUID_CURRENT_TEMPERATURE));
+      hap_char_t *outdoor = hap_serv_get_char_by_uuid(hs, HAP_CHAR_UUID_CURRENT_TEMPERATURE);
+      // Outdoor air can be below the HAP default 0 °C minimum.
+      hap_char_float_set_constraints(outdoor, -40.0f, 100.0f, 0.1f);
+      bind_slot(kSlotOutdoor, outdoor);
       hap_acc_add_serv(acc, hs);
       hap_add_bridged_accessory(acc, static_cast<uint16_t>(hk::Aid::kOutdoorTemp));
       aid_mask_ |= (1u << static_cast<unsigned>(hk::Aid::kOutdoorTemp));
@@ -423,7 +428,18 @@ void HomeKitAcBridge::handle_ac_write_locked(hap_write_data_t *w, Plan &plan, bo
     }
     const int16_t temp = hk::clamp_setpoint(w->val.f, caps_);
     new_val.f = static_cast<float>(temp);
-    if (setpoint_dedup_.should_send(temp, now_ms())) {
+    bool power = false;
+    AcMode mode = AcMode::kCool;
+    effective_power_mode_locked(power, mode);
+    const AcMode hvac = is_hvac_mode(mode, caps_) ? mode : last_hvac_;
+    const uint8_t target = hvac == AcMode::kHeat   ? hk::kTargetHeat
+                           : hvac == AcMode::kAuto ? hk::kTargetAuto
+                                                   : hk::kTargetCool;
+    const Cache &reported = cache_[kSlotCool];  // cool and heat are always pushed with the same value
+    const bool is_cooling = strcmp(uuid, HAP_CHAR_UUID_COOLING_THRESHOLD_TEMPERATURE) == 0;
+    const int16_t reported_c = reported.has ? static_cast<int16_t>(std::lround(reported.v)) : INT16_MIN;
+    if (hk::should_apply_threshold_write(is_cooling, target, temp, reported_c) &&
+        setpoint_dedup_.should_send(temp, now_ms())) {
       Action a;
       a.type = Action::kTemp;
       a.temp = temp;

@@ -53,6 +53,13 @@ ThresholdRange threshold_range(const AirConditionerCapabilities &caps);
 // Rounds to the nearest degree, then clamps to the capability range.
 int16_t clamp_setpoint(float requested_c, const AirConditionerCapabilities &caps);
 
+// Decides whether a Cooling/HeatingThreshold write should change the AC setpoint.
+// target_state is the effective HVAC target (TargetState). Cool acts only on the
+// cooling threshold, Heat only on the heating one; Auto acts on the threshold whose
+// clamped value differs from the currently reported one (the other is an echo).
+bool should_apply_threshold_write(bool is_cooling_threshold, uint8_t target_state, int16_t clamped_c,
+                                  int16_t reported_c);
+
 enum class Aid : uint16_t {
   kAc = 2,
   kModeFanOnly = 3,
