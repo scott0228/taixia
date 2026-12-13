@@ -32,6 +32,8 @@ class TaiXiaUart {
   void set_capabilities(const AirConditionerCapabilities &caps);
   AirConditionerCapabilities get_capabilities() const;
 
+  // NVS must be initialized before the first probe_capabilities()/start() call:
+  // saved telemetry history is restored then.
   esp_err_t start(StateCallback on_state);
 
   // Thread-safe outbound commands (waits up to 50ms if the command queue is full).

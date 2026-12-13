@@ -45,9 +45,15 @@ inline bool is_status_frame_header(const std::vector<uint8_t> &frame) {
 esp_err_t TaiXiaUart::ensure_uart_ready() {
   if (!state_mutex_) {
     state_mutex_ = xSemaphoreCreateMutex();
-    if (!state_mutex_) {
+    save_mutex_ = xSemaphoreCreateMutex();
+    if (!state_mutex_ || !save_mutex_) {
       return ESP_ERR_NO_MEM;
     }
+    // Restore saved history on first use, before any status frame can be recorded:
+    // probe_capabilities() already handles status frames before start() runs.
+    started_ms_ = now_ms();
+    last_save_ms_ = started_ms_;
+    restore_history();
   }
   if (uart_ready_) {
     return ESP_OK;
@@ -244,13 +250,9 @@ esp_err_t TaiXiaUart::start(StateCallback on_state) {
     return err;
   }
   cmd_queue_ = xQueueCreate(kCmdQueueDepth, sizeof(Command));
-  save_mutex_ = xSemaphoreCreateMutex();
-  if (!cmd_queue_ || !save_mutex_) {
+  if (!cmd_queue_) {
     return ESP_ERR_NO_MEM;
   }
-  started_ms_ = now_ms();
-  last_save_ms_ = started_ms_;
-  restore_history();  // before the task runs: no other thread touches history_ yet
 
   BaseType_t ok = xTaskCreate(task_entry, "taixia_uart", 4096, this, 5, &task_);
   if (ok != pdPASS) {
