@@ -396,12 +396,13 @@ void HomeKitAcBridge::handle_ac_write_locked(hap_write_data_t *w, Plan &plan, bo
                                              hap_val_t &new_val) {
   const char *uuid = hap_char_get_type_uuid(w->hc);
   if (strcmp(uuid, HAP_CHAR_UUID_ACTIVE) == 0) {
+    bool power = false;
+    AcMode mode = AcMode::kCool;
+    effective_power_mode_locked(power, mode);
     if (w->val.u != 0) {
-      plan_power_locked(plan, true, last_hvac_);
+      // R4: already running (any mode) -> no command, keep the current mode.
+      if (!power) plan_power_locked(plan, true, last_hvac_);
     } else {
-      bool power = false;
-      AcMode mode = AcMode::kCool;
-      effective_power_mode_locked(power, mode);
       plan_power_locked(plan, false, mode);
     }
   } else if (strcmp(uuid, HAP_CHAR_UUID_TARGET_HEATER_COOLER_STATE) == 0) {
