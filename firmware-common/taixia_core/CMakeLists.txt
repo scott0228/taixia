@@ -1,5 +1,7 @@
 idf_component_register(
     SRCS
+        "board.cpp"
+        "capability_cache.cpp"
         "sync_policy.cpp"
         "taixia_codec.cpp"
         "taixia_uart.cpp"
@@ -8,4 +10,6 @@ idf_component_register(
     REQUIRES
         driver
         esp_timer
+        esp_wifi
+        nvs_flash
 )

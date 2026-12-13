@@ -14,3 +14,4 @@ run() {
 
 run test_taixia_codec "$CORE/taixia_codec.cpp"
 run test_sync_policy "$CORE/sync_policy.cpp"
+run test_capability_cache "$CORE/capability_cache.cpp" "$CORE/taixia_codec.cpp"

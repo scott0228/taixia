@@ -62,6 +62,6 @@ menu "TaiXia Common"
         default 9
         range 0 21
         help
-            Hold this button (BOOT on ESP32-C3 SuperMini) for 5 seconds to factory reset Matter fabrics.
+            Hold this button (BOOT on ESP32-C3 SuperMini) for 5 seconds to factory reset pairings.
 
 endmenu
