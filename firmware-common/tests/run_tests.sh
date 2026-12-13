@@ -22,3 +22,4 @@ run test_telemetry_store "$CORE/telemetry_store.cpp" "$CORE/telemetry_history.cp
 SRC_DIR="$HK/tests" run test_homekit_mapping "$HK/main/homekit_mapping.cpp" "$CORE/taixia_codec.cpp"
 SRC_DIR="$HK/tests" run test_device_identity "$HK/main/device_identity.cpp"
 SRC_DIR="$HK/tests" run test_fw_revision "$HK/main/fw_revision.cpp"
+"$DIR/test_version_cmake.sh"

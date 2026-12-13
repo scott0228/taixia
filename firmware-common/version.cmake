@@ -6,9 +6,12 @@
 #   include(${CMAKE_CURRENT_LIST_DIR}/../firmware-common/version.cmake)
 #   taixia_set_project_version("1.0.0")
 #
-# Evaluated at CMake configure time. Re-configure is triggered when HEAD moves or
-# the index changes (commit / checkout / stage); unstaged-only edits made after the
-# last configure are not reflected in "-dirty" until the next re-configure.
+# Evaluated at CMake configure time. .git/HEAD, .git/index and every tracked
+# C/C++ source/header are configure dependencies, so any build that follows a
+# commit, checkout, stage or source edit re-configures and re-evaluates the
+# version. A build with no changes since the last one skips re-configure.
+# Edits to other tracked files (docs, yaml) show up in "-dirty" only at the next
+# re-configure; IDF already re-configures on partitions.csv / listfile edits.
 
 set(_TAIXIA_VERSION_REPO_DIR "${CMAKE_CURRENT_LIST_DIR}/..")
 
@@ -39,11 +42,32 @@ function(taixia_set_project_version base)
       execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --absolute-git-dir
                       WORKING_DIRECTORY "${repo_dir}"
                       OUTPUT_VARIABLE git_dir OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+      set(deps "")
       foreach(f HEAD index)
         if(EXISTS "${git_dir}/${f}")
-          set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${git_dir}/${f}")
+          list(APPEND deps "${git_dir}/${f}")
         endif()
       endforeach()
+      # Tracked source files: an unstaged edit or delete touches the file but not
+      # the index, so without these "-dirty" would go stale until a manual
+      # re-configure. Only C/C++ sources and headers are listed: IDF itself adds
+      # other files (partitions.csv, idf_component.yml, listfiles) as configure
+      # dependencies, and Ninja rejects a dependency listed twice.
+      execute_process(COMMAND "${GIT_EXECUTABLE}" ls-files -- "*.c" "*.cc" "*.cpp" "*.h" "*.hpp"
+                      WORKING_DIRECTORY "${repo_dir}"
+                      OUTPUT_VARIABLE tracked OUTPUT_STRIP_TRAILING_WHITESPACE
+                      RESULT_VARIABLE tracked_rc ERROR_QUIET)
+      if(tracked_rc EQUAL 0)
+        string(REPLACE "\n" ";" tracked "${tracked}")
+        foreach(f IN LISTS tracked)
+          # Skip already-deleted files: a missing dependency would force a
+          # re-configure on every build.
+          if(EXISTS "${repo_dir}/${f}")
+            list(APPEND deps "${repo_dir}/${f}")
+          endif()
+        endforeach()
+      endif()
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${deps})
     else()
       message(WARNING "taixia version: not a git checkout; using '${base}'")
     endif()
