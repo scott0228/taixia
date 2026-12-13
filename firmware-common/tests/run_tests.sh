@@ -4,14 +4,17 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CORE="$DIR/../taixia_core"
+HK="$DIR/../../homekit-firmware"
 OUT="${TMPDIR:-/tmp}"
 
 run() {
   local name="$1"; shift
-  clang++ -std=c++17 -Wall -Wextra -Werror -I "$CORE" "$@" "$DIR/$name.cpp" -o "$OUT/$name"
+  local src="${SRC_DIR:-$DIR}/$name.cpp"
+  clang++ -std=c++17 -Wall -Wextra -Werror -I "$CORE" -I "$HK/main" "$@" "$src" -o "$OUT/$name"
   "$OUT/$name"
 }
 
 run test_taixia_codec "$CORE/taixia_codec.cpp"
 run test_sync_policy "$CORE/sync_policy.cpp"
 run test_capability_cache "$CORE/capability_cache.cpp" "$CORE/taixia_codec.cpp"
+SRC_DIR="$HK/tests" run test_homekit_mapping "$HK/main/homekit_mapping.cpp" "$CORE/taixia_codec.cpp"
