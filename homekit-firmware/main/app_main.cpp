@@ -19,6 +19,7 @@
 #include "board.h"
 #include "capability_cache.h"
 #include "device_identity.h"
+#include "fw_revision.h"
 #include "homekit_ac_bridge.h"
 #include "http_ota.h"
 #include "sdkconfig.h"
@@ -164,12 +165,14 @@ int bridge_identify(hap_acc_t *) {
 }
 
 void add_bridge_accessory() {
+  char fw_rev[16];  // copied by hap_acc_create
+  taixia::hk::make_hap_fw_rev(esp_app_get_description()->version, fw_rev, sizeof(fw_rev));
   hap_acc_cfg_t cfg = {};
   cfg.name = g_identity.name;
   cfg.manufacturer = const_cast<char *>("TaiXia");
   cfg.model = const_cast<char *>("TXBridge1");
   cfg.serial_num = g_identity.serial;
-  cfg.fw_rev = const_cast<char *>(esp_app_get_description()->version);
+  cfg.fw_rev = fw_rev;
   cfg.hw_rev = nullptr;
   cfg.pv = const_cast<char *>("1.1.0");
   cfg.identify_routine = bridge_identify;

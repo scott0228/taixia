@@ -11,6 +11,7 @@
 #include <hap_apple_servs.h>
 #include <nvs.h>
 
+#include "fw_revision.h"
 #include "sdkconfig.h"
 
 namespace taixia {
@@ -110,12 +111,14 @@ hap_acc_t *HomeKitAcBridge::make_accessory(hk::Aid aid, const char *name) {
   } else {
     std::snprintf(serial, sizeof(serial), "TXAC%04u", static_cast<unsigned>(aid));
   }
+  char fw_rev[16];  // copied by hap_acc_create
+  hk::make_hap_fw_rev(esp_app_get_description()->version, fw_rev, sizeof(fw_rev));
   hap_acc_cfg_t cfg = {};
   cfg.name = const_cast<char *>(name);
   cfg.manufacturer = const_cast<char *>("TaiXia");
   cfg.model = const_cast<char *>("TXAC1");
   cfg.serial_num = serial;
-  cfg.fw_rev = const_cast<char *>(esp_app_get_description()->version);
+  cfg.fw_rev = fw_rev;
   cfg.hw_rev = nullptr;
   cfg.pv = const_cast<char *>("1.1.0");
   cfg.identify_routine = [](hap_acc_t *) { return HAP_SUCCESS; };

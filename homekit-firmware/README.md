@@ -125,6 +125,7 @@ curl -X POST http://<device-ip>/ota \
 
 - 啟用 Bootloader 回滾（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`）。HomeKit 版在「**取得 IP 且 `hap_start()` 成功**」後才開始倒數，運行 `TAIXIA_OTA_CONFIRM_DELAY_SEC`（預設 30）秒後日誌出現 `OTA firmware confirmed valid`。HAP 起不來、OTA 伺服器起不來或連不上網的韌體不會被確認。新韌體若在開機後 300 秒內仍未確認，裝置會**自動重開機**，由 bootloader 回滾到上一版（不需手動斷電）。
 - 預設 Token 開機時會印警告，請在 menuconfig 改掉。
+- **版本號**由 `firmware-common/version.cmake` 在 CMake configure 時產生：`1.0.0-<commit 數>-g<短 hash>[-dirty]`（`/status` 的 `version`、網頁「系統資訊」）。`-dirty` 表示含未 commit 的修改。HAP 的 Firmware Revision 只接受數字，轉為 `1.0.<commit 數>`（`main/fw_revision.cpp`）；版本改變時 HAP SDK 會自動遞增 `c#`。只改了檔案、沒有 stage 或 commit 時不會重新 configure，`-dirty` 可能沒更新，必要時執行 `idf.py reconfigure`。
 
 ---
 

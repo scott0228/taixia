@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
-set(PROJECT_VER "1.0.0")
+include(${CMAKE_CURRENT_LIST_DIR}/../firmware-common/version.cmake)
+taixia_set_project_version("1.0.0")
 set(PROJECT_VER_NUMBER 1)
 
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../firmware-common")

@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "app_main.cpp"
         "device_identity.cpp"
+        "fw_revision.cpp"
         "homekit_ac_bridge.cpp"
         "homekit_mapping.cpp"
     INCLUDE_DIRS
