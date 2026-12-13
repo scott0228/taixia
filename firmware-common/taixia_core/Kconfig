@@ -52,6 +52,13 @@ menu "TaiXia Common"
         help
             Clients must pass this value in the X-OTA-Token HTTP header when POSTing to /ota.
 
+    config TAIXIA_SNTP_SERVER
+        string "SNTP server for wall-clock time"
+        default "pool.ntp.org"
+        help
+            Used so the telemetry history (web UI trends) knows how long the device was
+            powered off. Set to your router's address to keep NTP traffic on the LAN.
+
     config TAIXIA_OTA_CONFIRM_DELAY_SEC
         int "Uptime before marking new OTA firmware valid (seconds)"
         default 30

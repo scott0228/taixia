@@ -24,6 +24,7 @@
 #include "http_ota.h"
 #include "sdkconfig.h"
 #include "taixia_uart.h"
+#include "time_sync.h"
 
 static_assert(sizeof(CONFIG_TAIXIA_WIFI_SSID) > 1,
               "Wi-Fi SSID is empty: set TaiXia HomeKit -> Wi-Fi SSID in menuconfig (idf.py menuconfig)");
@@ -91,6 +92,7 @@ void wifi_event_handler(void *, esp_event_base_t base, int32_t id, void *) {
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     ESP_LOGI(kTag, "wifi got ip");
     taixia::apply_supermini_wifi_fixes();
+    taixia::start_time_sync();
     g_has_ip.store(true);
     maybe_mark_ready();
   }

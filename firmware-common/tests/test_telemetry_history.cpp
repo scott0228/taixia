@@ -102,6 +102,80 @@ void test_huge_gap_is_capped_at_capacity() {
   assert(out[TelemetryHistory::kCapacity - 1].indoor_temp == 26);
 }
 
+void test_chunks_cover_capacity() {
+  static_assert(TelemetryHistory::kChunkSamples * TelemetryHistory::kChunks ==
+                    TelemetryHistory::kCapacity,
+                "chunks tile the ring");
+}
+
+void test_dirty_mask_tracks_written_chunks() {
+  TelemetryHistory h(1000);
+  assert(h.dirty_mask() == 0);
+  assert(h.record(make_state(25, 50, 30), 0));
+  assert(h.dirty_mask() == 0x01);
+  h.mark_saved();
+  assert(h.dirty_mask() == 0);
+  // Fill into the second chunk.
+  for (uint32_t i = 1; i <= TelemetryHistory::kChunkSamples; ++i) {
+    assert(h.record(make_state(25, 50, 30), i * 1000));
+  }
+  assert(h.dirty_mask() == 0x03);
+}
+
+void test_restore_round_trip_keeps_order() {
+  TelemetryHistory a(1000);
+  for (uint32_t i = 0; i < 300; ++i) {
+    assert(a.record(make_state(static_cast<int16_t>(i % 100), 50, 30), i * 1000));
+  }
+  TelemetryHistory b(1000);
+  for (size_t k = 0; k < TelemetryHistory::kChunks; ++k) {
+    b.load_chunk(k, a.chunk(k));
+  }
+  assert(b.restore_position(a.head(), a.count()));
+  assert(b.count() == 300 && b.dirty_mask() == 0);
+
+  static TelemetryHistory::Sample out[TelemetryHistory::kCapacity];
+  assert(b.snapshot(out, TelemetryHistory::kCapacity) == 300);
+  assert(out[0].indoor_temp == 0 && out[299].indoor_temp == static_cast<int8_t>(299 % 100));
+
+  // The first record after a restore is taken immediately (no stale throttle).
+  assert(b.record(make_state(42, 50, 30), 5));
+  assert(b.count() == 301);
+}
+
+void test_restore_rejects_bad_position() {
+  TelemetryHistory h(1000);
+  assert(!h.restore_position(TelemetryHistory::kCapacity, 1));
+  assert(!h.restore_position(0, TelemetryHistory::kCapacity + 1));
+  // Not full: head must equal count (ring has not wrapped yet).
+  assert(!h.restore_position(5, 3));
+  assert(h.restore_position(3, 3));
+}
+
+void test_insert_gap_pushes_empty_samples() {
+  TelemetryHistory h(1000);
+  assert(h.record(make_state(25, 50, 30), 0));
+  h.insert_gap(3);
+  assert(h.count() == 4);
+  TelemetryHistory::Sample out[4];
+  h.snapshot(out, 4);
+  assert(out[1].flags == 0 && out[3].flags == 0);
+  h.insert_gap(TelemetryHistory::kCapacity * 2);
+  assert(h.count() == TelemetryHistory::kCapacity);
+}
+
+void test_resume_gap_slots() {
+  // Known times: missed whole intervals between the last saved sample and now.
+  assert(TelemetryHistory::resume_gap_slots(1000, 1000 + 300 * 4 + 10, 300) == 3);
+  assert(TelemetryHistory::resume_gap_slots(1000, 1000 + 100, 300) == 0);
+  // Capped at capacity.
+  assert(TelemetryHistory::resume_gap_slots(1000, 1000 + 300u * 100000u, 300) ==
+         TelemetryHistory::kCapacity);
+  // Unknown last time or clock went backwards: a single break marker.
+  assert(TelemetryHistory::resume_gap_slots(0, 5000, 300) == 1);
+  assert(TelemetryHistory::resume_gap_slots(5000, 4000, 300) == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -112,6 +186,12 @@ int main() {
   test_capacity_holds_seven_days_at_five_minutes();
   test_gap_is_filled_with_empty_samples();
   test_huge_gap_is_capped_at_capacity();
+  test_chunks_cover_capacity();
+  test_dirty_mask_tracks_written_chunks();
+  test_restore_round_trip_keeps_order();
+  test_restore_rejects_bad_position();
+  test_insert_gap_pushes_empty_samples();
+  test_resume_gap_slots();
   std::printf("All telemetry_history unit tests PASSED.\n");
   return 0;
 }

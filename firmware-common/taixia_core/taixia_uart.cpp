@@ -1,12 +1,16 @@
 #include "taixia_uart.h"
 
 #include <cstring>
+#include <memory>
+#include <new>
 
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "telemetry_store.h"
+#include "time_sync.h"
 
 namespace taixia {
 
@@ -17,6 +21,10 @@ constexpr int kUartRxBufSize = 512;
 constexpr int kUartTxBufSize = 256;
 constexpr size_t kCmdQueueDepth = 16;
 constexpr int kMaxWriteAttempts = 2;
+// History is saved hourly (and before OTA reboots): a power cut loses at most an hour.
+constexpr uint32_t kHistorySaveIntervalMs = 60u * 60u * 1000u;
+// After a restore, wait this long for SNTP before resuming without a known gap.
+constexpr uint32_t kResumeWaitForTimeMs = 2u * 60u * 1000u;
 
 inline uint32_t now_ms() {
   return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
@@ -236,11 +244,15 @@ esp_err_t TaiXiaUart::start(StateCallback on_state) {
     return err;
   }
   cmd_queue_ = xQueueCreate(kCmdQueueDepth, sizeof(Command));
-  if (!cmd_queue_) {
+  save_mutex_ = xSemaphoreCreateMutex();
+  if (!cmd_queue_ || !save_mutex_) {
     return ESP_ERR_NO_MEM;
   }
+  started_ms_ = now_ms();
+  last_save_ms_ = started_ms_;
+  restore_history();  // before the task runs: no other thread touches history_ yet
 
-  BaseType_t ok = xTaskCreate(task_entry, "taixia_uart", 4096, this, 5, nullptr);
+  BaseType_t ok = xTaskCreate(task_entry, "taixia_uart", 4096, this, 5, &task_);
   if (ok != pdPASS) {
     return ESP_ERR_NO_MEM;
   }
@@ -342,6 +354,104 @@ size_t TaiXiaUart::get_history(TelemetryHistory::Sample *out, size_t max_out,
     xSemaphoreGive(state_mutex_);
   }
   return n;
+}
+
+uint32_t TaiXiaUart::task_stack_free() const {
+  return task_ ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(task_)) : 0;
+}
+
+size_t TaiXiaUart::history_count() const {
+  size_t n = 0;
+  if (state_mutex_ && xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    n = history_.count();
+    xSemaphoreGive(state_mutex_);
+  }
+  return n;
+}
+
+void TaiXiaUart::restore_history() {
+  TelemetryMeta meta{};
+  if (!load_telemetry_history(history_, meta)) {
+    ESP_LOGI(kTag, "No saved telemetry history");
+    return;
+  }
+  last_sample_unix_ = meta.last_sample_unix;
+  resume_pending_ = true;
+  ESP_LOGI(kTag, "Restored %u history samples (last at %lld)",
+           static_cast<unsigned>(history_.count()), static_cast<long long>(last_sample_unix_));
+}
+
+void TaiXiaUart::record_history(const AirConditionerState &st, uint32_t ts) {
+  if (resume_pending_) {
+    const int64_t now_unix = unix_time_now();
+    if (now_unix == 0 && (ts - started_ms_) < kResumeWaitForTimeMs) {
+      return;  // give SNTP a chance so the powered-off span is filled correctly
+    }
+    const uint32_t gap = TelemetryHistory::resume_gap_slots(last_sample_unix_, now_unix,
+                                                            history_.interval_sec());
+    history_.insert_gap(gap);
+    resume_pending_ = false;
+    ESP_LOGI(kTag, "History resumed after reboot: %u empty slot(s)%s", static_cast<unsigned>(gap),
+             now_unix == 0 ? " (time unknown)" : "");
+  }
+  if (history_.record(st, ts)) {
+    last_sample_unix_ = unix_time_now();
+  }
+}
+
+void TaiXiaUart::save_history_now() { save_history(); }
+
+void TaiXiaUart::save_history() {
+  if (!save_mutex_ || !state_mutex_) return;
+  if (xSemaphoreTake(save_mutex_, pdMS_TO_TICKS(2000)) != pdTRUE) return;
+
+  constexpr size_t kChunkBytes = TelemetryHistory::kChunkSamples * sizeof(TelemetryHistory::Sample);
+  // Copy dirty chunks under the state lock, write NVS outside it.
+  std::unique_ptr<TelemetryHistory::Sample[]> copy;
+  const TelemetryHistory::Sample *chunks[TelemetryHistory::kChunks] = {};
+  uint8_t mask = 0;
+  TelemetryMeta meta{};
+  bool ok_lock = false;
+  if (xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(200)) == pdTRUE) {
+    ok_lock = true;
+    mask = history_.dirty_mask();
+    if (mask != 0) {
+      const size_t n_dirty = static_cast<size_t>(__builtin_popcount(mask));
+      copy.reset(new (std::nothrow) TelemetryHistory::Sample[n_dirty * TelemetryHistory::kChunkSamples]);
+      if (copy) {
+        size_t slot = 0;
+        for (size_t k = 0; k < TelemetryHistory::kChunks; ++k) {
+          if (mask & (1u << k)) {
+            TelemetryHistory::Sample *dst = &copy[slot++ * TelemetryHistory::kChunkSamples];
+            std::memcpy(dst, history_.chunk(k), kChunkBytes);
+            chunks[k] = dst;
+          }
+        }
+        meta.interval_s = static_cast<uint16_t>(history_.interval_sec());
+        meta.head = static_cast<uint16_t>(history_.head());
+        meta.count = static_cast<uint16_t>(history_.count());
+        meta.last_sample_unix = last_sample_unix_;
+        history_.mark_saved();
+      }
+    }
+    xSemaphoreGive(state_mutex_);
+  }
+
+  if (ok_lock && mask != 0) {
+    const esp_err_t err = copy ? save_telemetry_history(meta, mask, chunks) : ESP_ERR_NO_MEM;
+    if (err != ESP_OK) {
+      ESP_LOGW(kTag, "Saving telemetry history failed: %s", esp_err_to_name(err));
+      if (xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(200)) == pdTRUE) {
+        history_.mark_dirty(mask);
+        xSemaphoreGive(state_mutex_);
+      }
+    } else {
+      ESP_LOGI(kTag, "Saved telemetry history (%u samples, chunks 0x%02X)",
+               static_cast<unsigned>(meta.count), static_cast<unsigned>(mask));
+    }
+  }
+  last_save_ms_ = now_ms();
+  xSemaphoreGive(save_mutex_);
 }
 
 TaiXiaUart::Diag TaiXiaUart::get_diag() const {
@@ -463,7 +573,7 @@ void TaiXiaUart::handle_status_frame(const std::vector<uint8_t> &frame, uint32_t
     if (updated) {
       state_ = next_state;
       last_rx_state_ms_ = ts;
-      history_.record(next_state, ts);
+      record_history(next_state, ts);
     }
     xSemaphoreGive(state_mutex_);
   }
@@ -486,6 +596,9 @@ void TaiXiaUart::task_loop() {
   uint32_t last_poll_ms = now_ms();
 
   while (true) {
+    if (now_ms() - last_save_ms_ >= kHistorySaveIntervalMs) {
+      save_history();
+    }
     Command cmd{};
     if (xQueueReceive(cmd_queue_, &cmd, pdMS_TO_TICKS(20)) == pdTRUE) {
       switch (cmd.type) {

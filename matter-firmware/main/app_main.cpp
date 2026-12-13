@@ -25,6 +25,7 @@
 #include "matter_ac_bridge.h"
 #include "sdkconfig.h"
 #include "taixia_uart.h"
+#include "time_sync.h"
 
 using namespace esp_matter;
 
@@ -107,6 +108,7 @@ void wifi_ip_event_handler(void *, esp_event_base_t base, int32_t event_id, void
   } else if (base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
     g_has_ipv4.store(true, std::memory_order_release);
     taixia::apply_supermini_wifi_fixes();
+    taixia::start_time_sync();
     taixia::schedule_ota_rollback_confirm();
     if (g_matter_started.load(std::memory_order_acquire)) {
       chip::DeviceLayer::SystemLayer().ScheduleLambda([]() {

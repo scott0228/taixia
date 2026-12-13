@@ -18,6 +18,7 @@
 #include "sdkconfig.h"
 #include "taixia_uart.h"
 #include "telemetry_history.h"
+#include "time_sync.h"
 #include "web_ui_assets.h"
 
 namespace taixia {
@@ -251,13 +252,14 @@ esp_err_t status_get_handler(httpd_req_t *req) {
     std::strcpy(swing_h_level_str, "null");
   }
 
-  char resp[1600];
+  char resp[1792];
   const int n = std::snprintf(
       resp, sizeof(resp),
       "{\"version\":\"%s\",\"date\":\"%s\",\"time\":\"%s\","
       "\"partition\":\"%s\",\"pending_verify\":%s,"
       "\"free_heap\":%lu,\"min_free_heap\":%lu,\"wifi_rssi\":%d,"
-      "\"diag\":{\"tx_ok\":%lu,\"tx_timeout\":%lu,\"last_tx\":\"%s\",\"last_tx_acked\":%s%s},"
+      "\"diag\":{\"tx_ok\":%lu,\"tx_timeout\":%lu,\"last_tx\":\"%s\",\"last_tx_acked\":%s,"
+      "\"time_synced\":%s,\"history_n\":%u,\"uart_stack_free\":%lu%s},"
       "\"capabilities\":{\"detected\":%s,\"from_service_list\":%s,"
       "\"brand\":\"%s\",\"model\":\"%s\",\"temp_range\":[%d,%d],"
       "\"modes\":{\"cool\":%s,\"dry\":%s,\"fan_only\":%s,\"auto\":%s,\"heat\":%s},"
@@ -280,6 +282,9 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       static_cast<unsigned long>(udiag.tx_timeout),
       last_tx_hex,
       udiag.last_tx_acked ? "true" : "false",
+      time_is_synced() ? "true" : "false",
+      static_cast<unsigned>(g_uart ? g_uart->history_count() : 0),
+      static_cast<unsigned long>(g_uart ? g_uart->task_stack_free() : 0),
       extra,
       caps.detected ? "true" : "false",
       caps.from_service_list ? "true" : "false",
@@ -731,6 +736,11 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
     ESP_LOGE(kTag, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
     httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to switch boot partition");
     return ESP_FAIL;
+  }
+
+  // Keep the trend history across the reboot into the new image.
+  if (g_uart) {
+    g_uart->save_history_now();
   }
 
   bool reboot_armed = false;

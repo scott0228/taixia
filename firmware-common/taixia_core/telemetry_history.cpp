@@ -1,5 +1,7 @@
 #include "telemetry_history.h"
 
+#include <cstring>
+
 namespace taixia {
 
 namespace {
@@ -55,11 +57,47 @@ bool TelemetryHistory::record(const AirConditionerState &st, uint32_t now_ms) {
 }
 
 void TelemetryHistory::push(const Sample &s) {
+  dirty_ |= static_cast<uint8_t>(1u << (head_ / kChunkSamples));
   buf_[head_] = s;
   head_ = (head_ + 1) % kCapacity;
   if (count_ < kCapacity) {
     ++count_;
   }
+}
+
+void TelemetryHistory::insert_gap(uint32_t slots) {
+  if (slots > kCapacity) slots = kCapacity;
+  for (uint32_t i = 0; i < slots; ++i) {
+    push(Sample{});
+  }
+}
+
+uint32_t TelemetryHistory::resume_gap_slots(int64_t last_sample_unix, int64_t now_unix,
+                                            uint32_t interval_s) {
+  if (last_sample_unix <= 0 || now_unix < last_sample_unix || interval_s == 0) {
+    return 1;
+  }
+  const int64_t intervals = (now_unix - last_sample_unix) / interval_s;
+  if (intervals <= 1) return 0;
+  const int64_t missed = intervals - 1;
+  return missed > static_cast<int64_t>(kCapacity) ? static_cast<uint32_t>(kCapacity)
+                                                  : static_cast<uint32_t>(missed);
+}
+
+void TelemetryHistory::load_chunk(size_t k, const Sample *data) {
+  if (k >= kChunks || !data) return;
+  std::memcpy(&buf_[k * kChunkSamples], data, kChunkSamples * sizeof(Sample));
+}
+
+bool TelemetryHistory::restore_position(size_t head, size_t count) {
+  if (head >= kCapacity || count > kCapacity) return false;
+  // Until the ring wraps, head advances in lockstep with count from 0.
+  if (count < kCapacity && head != count) return false;
+  head_ = head;
+  count_ = count;
+  has_last_ = false;
+  dirty_ = 0;
+  return true;
 }
 
 size_t TelemetryHistory::snapshot(Sample *out, size_t max_out) const {

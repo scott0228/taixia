@@ -7,6 +7,8 @@ idf_component_register(
         "taixia_codec.cpp"
         "taixia_uart.cpp"
         "telemetry_history.cpp"
+        "telemetry_store.cpp"
+        "time_sync.cpp"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -14,6 +16,7 @@ idf_component_register(
         driver
         esp_app_format
         esp_http_server
+        esp_netif
         esp_timer
         esp_wifi
         nvs_flash
