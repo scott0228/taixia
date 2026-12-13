@@ -22,6 +22,10 @@ menu "TaiXia HomeKit Air Conditioner Configuration"
     config TAIXIA_BRIDGE_NAME
         string "HomeKit bridge name"
         default "TaiXia 冷氣"
+        help
+            Base accessory name. The last two Wi-Fi MAC bytes are appended at
+            runtime (e.g. "TaiXia 冷氣 F887") so boards sharing one image stay
+            distinct; mDNS/DHCP hostname becomes taixia-hk-<mac4>.
 
     comment "Optional accessories (still require AC capability support)"
 

@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "app_main.cpp"
+        "device_identity.cpp"
         "homekit_ac_bridge.cpp"
         "homekit_mapping.cpp"
     INCLUDE_DIRS
@@ -12,6 +13,7 @@ idf_component_register(
         esp_netif
         esp_timer
         esp_wifi
+        mdns
         nvs_flash
         taixia_core
 )

@@ -49,7 +49,7 @@ bash firmware-common/tests/run_tests.sh
 | `TAIXIA_WIFI_PASSWORD` | 空字串 | **必填**（開放網路除外）。僅存在 Kconfig／RAM，不寫入 flash（`WIFI_STORAGE_RAM`） |
 | `TAIXIA_HAP_SETUP_CODE` | `238-04-195` | HomeKit 設定碼，格式 `xxx-xx-xxx`；請避免 `123-45-678` 等 HAP 禁用碼 |
 | `TAIXIA_HAP_SETUP_ID` | `TXAC` | 4 位英數 Setup ID |
-| `TAIXIA_BRIDGE_NAME` | `TaiXia 冷氣` | 橋接器名稱 |
+| `TAIXIA_BRIDGE_NAME` | `TaiXia 冷氣` | 橋接器名稱前綴；執行時自動加上 Wi-Fi MAC 末 4 碼（如 `TaiXia 冷氣 A770`），mDNS／DHCP 主機名稱為 `taixia-hk-<末4碼>`，多台同一韌體不會撞名 |
 | `TAIXIA_HK_*` | 全部 `y` | 各選配配件開關（對應表見下），仍須機型支援才會建立 |
 | `TAIXIA_OTA_TOKEN` | `taixia-ota-change-me` | OTA 的 `X-OTA-Token`，**建議修改**（Common） |
 | `TAIXIA_UART_TX_GPIO` / `TAIXIA_UART_RX_GPIO` | 21 / 20 | TaiSEIA UART 腳位（Common） |
@@ -85,7 +85,7 @@ HAP Bridge 架構：橋接器（aid 1）＋各功能一個 Bridged Accessory。*
 
 | aid | 名稱 | HAP 服務 | 行為 | Kconfig |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | `TaiXia 冷氣`（可改） | Bridge | 橋接根 | `TAIXIA_BRIDGE_NAME` |
+| 1 | `TaiXia 冷氣 <MAC末4碼>`（前綴可改） | Bridge | 橋接根 | `TAIXIA_BRIDGE_NAME` |
 | 2 | 冷氣 | HeaterCooler | 開關、冷／暖／自動、目標溫度、室溫、風速、擺風 | 必有 |
 | 3 | 送風 | Switch | 開＝切至送風；關＝切回冷氣（不關機） | `TAIXIA_HK_MODE_FAN_ONLY` |
 | 4 | 除濕 | Switch | 開＝切至除濕；關＝切至送風（不關機） | `TAIXIA_HK_MODE_DRY` |

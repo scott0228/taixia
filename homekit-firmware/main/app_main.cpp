@@ -7,15 +7,18 @@
 #include <esp_err.h>
 #include <esp_event.h>
 #include <esp_log.h>
+#include <esp_mac.h>
 #include <esp_netif.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
 #include <hap.h>
 #include <hap_apple_servs.h>
+#include <mdns.h>
 #include <nvs_flash.h>
 
 #include "board.h"
 #include "capability_cache.h"
+#include "device_identity.h"
 #include "homekit_ac_bridge.h"
 #include "http_ota.h"
 #include "sdkconfig.h"
@@ -35,6 +38,8 @@ taixia::TaiXiaUart g_uart;
 taixia::HomeKitAcBridge g_bridge;
 std::atomic<bool> g_has_ip{false};
 std::atomic<bool> g_hap_started{false};
+// Filled before Wi-Fi starts; HAP keeps pointers into it, so it lives forever.
+taixia::hk::DeviceIdentity g_identity{};
 std::atomic<bool> g_ota_started{false};
 
 // Called from the IP event and right after hap_start(); acts once both hold.
@@ -85,7 +90,15 @@ void start_wifi() {
   if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
     ESP_ERROR_CHECK(err);
   }
-  esp_netif_create_default_wifi_sta();
+  esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+
+  uint8_t mac[6] = {};
+  ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
+  g_identity = taixia::hk::make_device_identity(CONFIG_TAIXIA_BRIDGE_NAME, mac);
+  // DHCP hostname, so the router's client list tells the boards apart.
+  ESP_ERROR_CHECK(esp_netif_set_hostname(sta, g_identity.hostname));
+  ESP_LOGI(kTag, "device name \"%s\", hostname %s, serial %s", g_identity.name, g_identity.hostname,
+           g_identity.serial);
 
   wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
@@ -141,10 +154,10 @@ int bridge_identify(hap_acc_t *) {
 
 void add_bridge_accessory() {
   hap_acc_cfg_t cfg = {};
-  cfg.name = const_cast<char *>(CONFIG_TAIXIA_BRIDGE_NAME);
+  cfg.name = g_identity.name;
   cfg.manufacturer = const_cast<char *>("TaiXia");
   cfg.model = const_cast<char *>("TXBridge1");
-  cfg.serial_num = const_cast<char *>("TXAC0001");
+  cfg.serial_num = g_identity.serial;
   cfg.fw_rev = const_cast<char *>(esp_app_get_description()->version);
   cfg.hw_rev = nullptr;
   cfg.pv = const_cast<char *>("1.1.0");
@@ -200,6 +213,10 @@ extern "C" void app_main() {
 
   rc = hap_start();
   if (rc != HAP_SUCCESS) fatal_hap("hap_start", rc);
+  // The SDK hard-codes mDNS hostname "MyHost" inside hap_start(); several boards
+  // would then fight over MyHost.local, so override it once mDNS is up.
+  err = mdns_hostname_set(g_identity.hostname);
+  if (err != ESP_OK) ESP_LOGW(kTag, "mdns_hostname_set failed: %s", esp_err_to_name(err));
   g_bridge.on_hap_started();
   g_hap_started.store(true);
   maybe_mark_ready();
