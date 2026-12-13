@@ -261,7 +261,9 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       "\"capabilities\":{\"detected\":%s,\"from_service_list\":%s,"
       "\"brand\":\"%s\",\"model\":\"%s\",\"temp_range\":[%d,%d],"
       "\"modes\":{\"cool\":%s,\"dry\":%s,\"fan_only\":%s,\"auto\":%s,\"heat\":%s},"
-      "\"swing_v\":%s,\"swing_h\":%s,\"services_hex\":\"%s\"},"
+      "\"swing_v\":%s,\"swing_h\":%s,\"fan_mask\":%u,\"humidity\":%s,\"outdoor\":%s,"
+      "\"eco\":%s,\"boost\":%s,\"mildew\":%s,\"frost_wash\":%s,\"beeper\":%s,"
+      "\"services_hex\":\"%s\"},"
       "\"ac\":{\"valid\":%s,\"age_ms\":%lu,\"power\":%s,\"mode\":\"%s\",\"fan_speed\":\"%s\","
       "\"target_temp\":%d,\"indoor_temp\":%s,\"indoor_humidity\":%s,\"outdoor_temp\":%s,"
       "\"error_code\":%s,\"swing_v\":%s,\"swing_h\":%s,\"swing_h_level\":%s,\"eco\":%s,\"boost\":%s,"
@@ -292,6 +294,14 @@ esp_err_t status_get_handler(httpd_req_t *req) {
       caps.mode_heat ? "true" : "false",
       caps.swing_vertical ? "true" : "false",
       caps.swing_horizontal ? "true" : "false",
+      static_cast<unsigned>(caps.fan_speed ? caps.fan_speed_mask : 0),
+      caps.indoor_humidity ? "true" : "false",
+      caps.outdoor_temp ? "true" : "false",
+      caps.eco ? "true" : "false",
+      caps.boost ? "true" : "false",
+      caps.mildew_proof ? "true" : "false",
+      caps.frost_wash ? "true" : "false",
+      caps.beeper ? "true" : "false",
       caps.services_hex,
       st.valid ? "true" : "false",
       static_cast<unsigned long>(age_ms),
@@ -358,9 +368,35 @@ esp_err_t info_get_handler(httpd_req_t *req) {
   return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
 }
 
-esp_err_t send_history_series(httpd_req_t *req, const TelemetryHistory::Sample *samples, size_t n,
-                              uint8_t flag, int series) {
-  char buf[24];
+// Batches small writes into ~512-byte HTTP chunks (one chunk per value is far too slow
+// for a 7-day history of ~6000 values).
+class ChunkWriter {
+ public:
+  explicit ChunkWriter(httpd_req_t *req) : req_(req) {}
+  bool put(const char *s) {
+    const size_t n = std::strlen(s);
+    if (len_ + n >= sizeof(buf_) && !flush()) return false;
+    if (n >= sizeof(buf_)) return httpd_resp_send_chunk(req_, s, n) == ESP_OK;
+    std::memcpy(buf_ + len_, s, n);
+    len_ += n;
+    return true;
+  }
+  bool flush() {
+    if (len_ == 0) return true;
+    const bool ok = httpd_resp_send_chunk(req_, buf_, len_) == ESP_OK;
+    len_ = 0;
+    return ok;
+  }
+
+ private:
+  httpd_req_t *req_;
+  char buf_[512];
+  size_t len_ = 0;
+};
+
+bool write_history_series(ChunkWriter &w, const TelemetryHistory::Sample *samples, size_t n,
+                          uint8_t flag, int series) {
+  char buf[16];
   for (size_t i = 0; i < n; ++i) {
     const char *sep = (i == 0) ? "" : ",";
     if ((samples[i].flags & flag) == 0) {
@@ -372,30 +408,40 @@ esp_err_t send_history_series(httpd_req_t *req, const TelemetryHistory::Sample *
     } else {
       std::snprintf(buf, sizeof(buf), "%s%d", sep, static_cast<int>(samples[i].outdoor_temp));
     }
-    if (httpd_resp_sendstr_chunk(req, buf) != ESP_OK) return ESP_FAIL;
+    if (!w.put(buf)) return false;
   }
-  return ESP_OK;
+  return true;
 }
 
 esp_err_t history_get_handler(httpd_req_t *req) {
-  TelemetryHistory::Sample samples[TelemetryHistory::kCapacity];
+  // ~8 KB: too big for the httpd task stack, so borrow it from the heap per request.
+  std::unique_ptr<TelemetryHistory::Sample[]> samples(
+      new (std::nothrow) TelemetryHistory::Sample[TelemetryHistory::kCapacity]);
+  if (!samples) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    return httpd_resp_send(req, "Out of memory", HTTPD_RESP_USE_STRLEN);
+  }
   uint32_t step_s = TelemetryHistory::kDefaultIntervalMs / 1000u;
-  const size_t n = g_uart ? g_uart->get_history(samples, TelemetryHistory::kCapacity, &step_s) : 0;
+  const size_t n =
+      g_uart ? g_uart->get_history(samples.get(), TelemetryHistory::kCapacity, &step_s) : 0;
 
   httpd_resp_set_type(req, "application/json");
-  char head[48];
-  std::snprintf(head, sizeof(head), "{\"step_s\":%lu,\"t\":[", static_cast<unsigned long>(step_s));
-  if (httpd_resp_sendstr_chunk(req, head) != ESP_OK ||
-      send_history_series(req, samples, n, TelemetryHistory::kFlagIndoorTemp, 0) != ESP_OK ||
-      httpd_resp_sendstr_chunk(req, "],\"h\":[") != ESP_OK ||
-      send_history_series(req, samples, n, TelemetryHistory::kFlagIndoorHumidity, 1) != ESP_OK ||
-      httpd_resp_sendstr_chunk(req, "],\"o\":[") != ESP_OK ||
-      send_history_series(req, samples, n, TelemetryHistory::kFlagOutdoorTemp, 2) != ESP_OK ||
-      httpd_resp_sendstr_chunk(req, "]}\n") != ESP_OK) {
-    httpd_resp_sendstr_chunk(req, nullptr);
+  char head[64];
+  std::snprintf(head, sizeof(head), "{\"step_s\":%lu,\"cap\":%u,\"t\":[",
+                static_cast<unsigned long>(step_s), static_cast<unsigned>(TelemetryHistory::kCapacity));
+  ChunkWriter w(req);
+  const bool ok = w.put(head) &&
+                  write_history_series(w, samples.get(), n, TelemetryHistory::kFlagIndoorTemp, 0) &&
+                  w.put("],\"h\":[") &&
+                  write_history_series(w, samples.get(), n, TelemetryHistory::kFlagIndoorHumidity, 1) &&
+                  w.put("],\"o\":[") &&
+                  write_history_series(w, samples.get(), n, TelemetryHistory::kFlagOutdoorTemp, 2) &&
+                  w.put("]}\n") && w.flush();
+  if (!ok) {
+    httpd_resp_send_chunk(req, nullptr, 0);
     return ESP_FAIL;
   }
-  return httpd_resp_sendstr_chunk(req, nullptr);
+  return httpd_resp_send_chunk(req, nullptr, 0);
 }
 
 bool parse_int_strict(const char *s, int &out) {
@@ -496,19 +542,30 @@ esp_err_t cmd_post_handler(httpd_req_t *req) {
     else if (std::strcmp(val, "low") == 0) f = FanSpeed::kLow;
     else if (std::strcmp(val, "medium") == 0) f = FanSpeed::kMedium;
     else if (std::strcmp(val, "high") == 0) f = FanSpeed::kHigh;
+    else if (std::strcmp(val, "focus") == 0) f = FanSpeed::kFocus;
+    else if (std::strcmp(val, "diffuse") == 0) f = FanSpeed::kDiffuse;
     else valid_fan = false;
-    if (!valid_fan) {
-      httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid fan speed");
+    if (!valid_fan || !caps.supports_fan_speed(f)) {
+      httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Unsupported fan speed");
       return ESP_FAIL;
     }
     handled = true;
     ok = ok && g_uart->set_fan_speed(f);
   }
+  // Reject features the AC did not advertise instead of silently writing them.
+  auto unsupported = [&](const char *what) {
+    char msg[48];
+    std::snprintf(msg, sizeof(msg), "Unsupported: %s", what);
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, msg);
+    return ESP_FAIL;
+  };
   if (get_bool("swing_v", flag)) {
+    if (!caps.swing_vertical) return unsupported("swing_v");
     handled = true;
     ok = ok && g_uart->set_swing_vertical(flag);
   }
   if (get_bool("swing_h", flag)) {
+    if (!caps.swing_horizontal) return unsupported("swing_h");
     handled = true;
     ok = ok && g_uart->set_swing_horizontal(flag);
   }
@@ -518,14 +575,35 @@ esp_err_t cmd_post_handler(httpd_req_t *req) {
       httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid swing_h_level");
       return ESP_FAIL;
     }
+    if (!caps.swing_horizontal) return unsupported("swing_h_level");
     handled = true;
     ok = ok && g_uart->set_swing_horizontal_level(static_cast<uint8_t>(lv));
   }
-  if (get_bool("eco", flag)) { handled = true; ok = ok && g_uart->set_eco(flag); }
-  if (get_bool("boost", flag)) { handled = true; ok = ok && g_uart->set_boost(flag); }
-  if (get_bool("mildew", flag)) { handled = true; ok = ok && g_uart->set_mildew_proof(flag); }
-  if (get_bool("frost_wash", flag)) { handled = true; ok = ok && g_uart->set_frost_wash(flag); }
-  if (get_bool("beeper", flag)) { handled = true; ok = ok && g_uart->set_beeper(flag); }
+  if (get_bool("eco", flag)) {
+    if (!caps.eco) return unsupported("eco");
+    handled = true;
+    ok = ok && g_uart->set_eco(flag);
+  }
+  if (get_bool("boost", flag)) {
+    if (!caps.boost) return unsupported("boost");
+    handled = true;
+    ok = ok && g_uart->set_boost(flag);
+  }
+  if (get_bool("mildew", flag)) {
+    if (!caps.mildew_proof) return unsupported("mildew");
+    handled = true;
+    ok = ok && g_uart->set_mildew_proof(flag);
+  }
+  if (get_bool("frost_wash", flag)) {
+    if (!caps.frost_wash) return unsupported("frost_wash");
+    handled = true;
+    ok = ok && g_uart->set_frost_wash(flag);
+  }
+  if (get_bool("beeper", flag)) {
+    if (!caps.beeper) return unsupported("beeper");
+    handled = true;
+    ok = ok && g_uart->set_beeper(flag);
+  }
 
   if (!handled) {
     httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No valid command parameter");

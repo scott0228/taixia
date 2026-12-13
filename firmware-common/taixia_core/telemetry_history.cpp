@@ -22,8 +22,16 @@ bool TelemetryHistory::record(const AirConditionerState &st, uint32_t now_ms) {
   if (!st.has_indoor_temp && !st.has_indoor_humidity && !st.has_outdoor_temp) {
     return false;
   }
-  if (has_last_ && (now_ms - last_record_ms_) < interval_ms_) {
-    return false;
+  if (has_last_) {
+    const uint32_t elapsed = now_ms - last_record_ms_;
+    if (elapsed < interval_ms_) {
+      return false;
+    }
+    uint32_t missed = elapsed / interval_ms_ - 1;
+    if (missed > kCapacity) missed = kCapacity;
+    for (uint32_t i = 0; i < missed; ++i) {
+      push(Sample{});
+    }
   }
 
   Sample s{};
@@ -40,14 +48,18 @@ bool TelemetryHistory::record(const AirConditionerState &st, uint32_t now_ms) {
     s.flags |= kFlagOutdoorTemp;
   }
 
+  push(s);
+  has_last_ = true;
+  last_record_ms_ = now_ms;
+  return true;
+}
+
+void TelemetryHistory::push(const Sample &s) {
   buf_[head_] = s;
   head_ = (head_ + 1) % kCapacity;
   if (count_ < kCapacity) {
     ++count_;
   }
-  has_last_ = true;
-  last_record_ms_ = now_ms;
-  return true;
 }
 
 size_t TelemetryHistory::snapshot(Sample *out, size_t max_out) const {

@@ -354,6 +354,44 @@ void test_capabilities_parsing() {
   assert(caps3.fan_speed && caps3.indoor_humidity && !caps3.outdoor_temp && !caps3.frost_wash);
 }
 
+void test_fan_speed_mask() {
+  // 0x02 capability lo byte is a bitmask of supported FanSpeed values (bit n = value n).
+  auto reg = make_register_frame(
+      kSaIdClimate, "HITACHI", "RAS-40NJK",
+      {{static_cast<uint8_t>(kWriteBit | kSvcFanSpeed), 0x00, 0x1F}});
+  AirConditionerCapabilities caps{};
+  assert(parse_register_frame(reg.data(), reg.size(), caps));
+  assert(caps.fan_speed && caps.fan_speed_mask == 0x1F);
+  assert(caps.supports_fan_speed(FanSpeed::kAuto) && caps.supports_fan_speed(FanSpeed::kHigh));
+  assert(!caps.supports_fan_speed(FanSpeed::kFocus) && !caps.supports_fan_speed(FanSpeed::kDiffuse));
+
+  auto svc = make_services_frame({{static_cast<uint8_t>(kWriteBit | kSvcFanSpeed), 0x00, 0x7F}});
+  AirConditionerCapabilities caps2{};
+  assert(parse_services_frame(svc.data(), svc.size(), caps2));
+  assert(caps2.fan_speed_mask == 0x7F);
+  assert(caps2.supports_fan_speed(FanSpeed::kFocus) && caps2.supports_fan_speed(FanSpeed::kDiffuse));
+
+  // A zero mask carries no information: fall back to the five standard speeds.
+  auto svc0 = make_services_frame({{static_cast<uint8_t>(kWriteBit | kSvcFanSpeed), 0x00, 0x00}});
+  AirConditionerCapabilities caps3{};
+  assert(parse_services_frame(svc0.data(), svc0.size(), caps3));
+  assert(caps3.fan_speed && caps3.fan_speed_mask == 0x1F);
+
+  // No fan service at all: nothing is selectable.
+  auto svc_nofan = make_services_frame({{static_cast<uint8_t>(kWriteBit | kSvcPower), 0x00, 0x01}});
+  AirConditionerCapabilities caps4{};
+  assert(parse_services_frame(svc_nofan.data(), svc_nofan.size(), caps4));
+  assert(!caps4.fan_speed && caps4.fan_speed_mask == 0);
+  assert(!caps4.supports_fan_speed(FanSpeed::kAuto));
+
+  // 0x08-only detection reports a current value, not a mask: standard speeds.
+  AirConditionerCapabilities caps5{};
+  auto st_only = make_status_frame({{kSvcFanSpeed, 0x00, 0x02}});
+  assert(merge_capabilities_from_status_frame(st_only.data(), st_only.size(), caps5));
+  assert(caps5.fan_speed_mask == 0x1F);
+
+}
+
 int main() {
   test_short_frames();
   test_parse_full_status_and_reset();
@@ -361,6 +399,7 @@ int main() {
   test_accumulator_resync_and_stale();
   test_parse_error_code();
   test_capabilities_parsing();
+  test_fan_speed_mask();
   std::printf("All taixia_codec unit tests PASSED.\n");
   return 0;
 }

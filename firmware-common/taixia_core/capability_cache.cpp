@@ -31,6 +31,10 @@ AirConditionerCapabilities unpack_v1(const StoredCapabilitiesV1 &s) {
   c.mildew_proof = (s.flags2 & (1u << 7)) != 0;
   c.frost_wash = (s.flags3 & (1u << 0)) != 0;
   c.beeper = (s.flags3 & (1u << 1)) != 0;
+  // reserved holds fan_speed_mask; 0 in blobs written before it existed.
+  c.fan_speed_mask = !c.fan_speed ? 0
+                     : s.reserved ? s.reserved
+                                  : AirConditionerCapabilities::kStandardFanSpeedMask;
   c.min_temp_c = (s.min_temp_c >= 10 && s.min_temp_c <= 30) ? s.min_temp_c : 16;
   c.max_temp_c = (s.max_temp_c > c.min_temp_c && s.max_temp_c <= 35) ? s.max_temp_c : 32;
   return c;
@@ -51,6 +55,7 @@ std::array<uint8_t, sizeof(StoredCapabilitiesV2)> pack_capabilities_blob(
                   (c.error_code ? (1u << 4) : 0) | (c.eco ? (1u << 5) : 0) |
                   (c.boost ? (1u << 6) : 0) | (c.mildew_proof ? (1u << 7) : 0);
   s.base.flags3 = (c.frost_wash ? (1u << 0) : 0) | (c.beeper ? (1u << 1) : 0);
+  s.base.reserved = c.fan_speed_mask;
   s.base.min_temp_c = c.min_temp_c;
   s.base.max_temp_c = c.max_temp_c;
   std::snprintf(s.brand, sizeof(s.brand), "%s", c.brand);

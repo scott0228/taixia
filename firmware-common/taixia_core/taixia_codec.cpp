@@ -67,6 +67,8 @@ bool apply_service_tuples(const uint8_t *data, size_t len, AirConditionerCapabil
         break;
       case kSvcFanSpeed:
         caps.fan_speed = true;
+        caps.fan_speed_mask = (lo & 0x7F) ? static_cast<uint8_t>(lo & 0x7F)
+                                          : AirConditionerCapabilities::kStandardFanSpeedMask;
         parsed_any = true;
         break;
       case kSvcTargetTemp: {
@@ -165,6 +167,7 @@ AirConditionerCapabilities AirConditionerCapabilities::empty() {
   c.mode_auto = false;
   c.mode_heat = false;
   c.fan_speed = false;
+  c.fan_speed_mask = 0;
   c.swing_vertical = false;
   c.swing_horizontal = false;
   c.indoor_humidity = false;
@@ -184,6 +187,7 @@ bool AirConditionerCapabilities::equal_features(const AirConditionerCapabilities
          mode_fan_only == o.mode_fan_only && mode_auto == o.mode_auto &&
          mode_heat == o.mode_heat && min_temp_c == o.min_temp_c &&
          max_temp_c == o.max_temp_c && fan_speed == o.fan_speed &&
+         fan_speed_mask == o.fan_speed_mask &&
          swing_vertical == o.swing_vertical && swing_horizontal == o.swing_horizontal &&
          indoor_humidity == o.indoor_humidity && outdoor_temp == o.outdoor_temp &&
          error_code == o.error_code && eco == o.eco && boost == o.boost &&
@@ -577,6 +581,10 @@ bool merge_capabilities_from_status_frame(const uint8_t *frame, size_t len,
         break;
       case kSvcFanSpeed:
         next.fan_speed = true;
+        if (next.fan_speed_mask == 0) {
+          // 0x08 carries the current speed, not a capability mask.
+          next.fan_speed_mask = AirConditionerCapabilities::kStandardFanSpeedMask;
+        }
         parsed_any = true;
         break;
       case kSvcSwingVertical:

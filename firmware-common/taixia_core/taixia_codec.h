@@ -88,6 +88,8 @@ struct AirConditionerState {
 };
 
 struct AirConditionerCapabilities {
+  static constexpr uint8_t kStandardFanSpeedMask = 0x1F;
+
   bool detected = false;
   bool from_service_list = false;  // true when populated from 0x00 or 0x07
 
@@ -101,6 +103,9 @@ struct AirConditionerCapabilities {
   int16_t max_temp_c = 32;
 
   bool fan_speed = true;
+  // Bit n set = FanSpeed value n is selectable (TaiSEIA 0x02 capability lo byte).
+  // 0x1F = auto/quiet/low/medium/high; focus (bit 5) / diffuse (bit 6) are model-specific.
+  uint8_t fan_speed_mask = kStandardFanSpeedMask;
   bool swing_vertical = true;
   bool swing_horizontal = true;
   bool indoor_humidity = true;
@@ -119,6 +124,10 @@ struct AirConditionerCapabilities {
   static AirConditionerCapabilities all_enabled();
   static AirConditionerCapabilities empty();
   bool equal_features(const AirConditionerCapabilities &other) const;
+  bool supports_fan_speed(FanSpeed speed) const {
+    const auto v = static_cast<uint8_t>(speed);
+    return fan_speed && v < 8 && (fan_speed_mask & (1u << v)) != 0;
+  }
 };
 
 using ShortFrame = std::array<uint8_t, 6>;

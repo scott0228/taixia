@@ -13,7 +13,7 @@ namespace taixia {
 
 class TelemetryHistory {
  public:
-  static constexpr size_t kCapacity = 72;  // 72 * 5 min = 6 hours
+  static constexpr size_t kCapacity = 7 * 24 * 12;  // 2016 * 5 min = 7 days (~8 KB RAM)
   static constexpr uint32_t kDefaultIntervalMs = 5u * 60u * 1000u;
 
   static constexpr uint8_t kFlagIndoorTemp = 1u << 0;
@@ -30,7 +30,9 @@ class TelemetryHistory {
   explicit TelemetryHistory(uint32_t interval_ms = kDefaultIntervalMs) : interval_ms_(interval_ms) {}
 
   // Records a sample immediately on the first valid state, then at most once
-  // every interval_ms_. Returns true if a sample was appended.
+  // every interval_ms_. If whole intervals were missed (AC silent or invalid),
+  // empty samples (flags == 0) fill them so the time axis stays linear.
+  // Returns true if a sample was appended.
   bool record(const AirConditionerState &st, uint32_t now_ms);
 
   // Copies up to max_out samples in chronological order (oldest -> newest).
@@ -46,6 +48,8 @@ class TelemetryHistory {
   size_t count_ = 0;  // number of valid samples (<= kCapacity)
   bool has_last_ = false;
   uint32_t last_record_ms_ = 0;
+
+  void push(const Sample &s);
 };
 
 }  // namespace taixia

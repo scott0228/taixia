@@ -20,7 +20,7 @@ struct StoredCapabilitiesV1 {
   uint8_t flags1;
   uint8_t flags2;
   uint8_t flags3;
-  uint8_t reserved;
+  uint8_t reserved;  // fan_speed_mask (0 = legacy blob: standard speeds)
   int16_t min_temp_c;
   int16_t max_temp_c;
 };

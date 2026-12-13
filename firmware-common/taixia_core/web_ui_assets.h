@@ -62,6 +62,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .chart-hd{display:flex;justify-content:space-between;align-items:baseline;font-size:12px;color:var(--sub);margin-bottom:6px}
 .chart-hd b{color:var(--txt);font-size:13px}
 .chart-svg{width:100%;height:110px;display:block}
+.chart-rg{display:flex;gap:6px;margin-bottom:6px}
+.chart-ft{display:flex;justify-content:space-between;font-size:11px;color:var(--sub);margin-top:4px}
 .pair-box{display:flex;flex-direction:column;align-items:center;gap:10px;padding-top:4px}
 .qr-wrap{background:#fff;padding:10px;border-radius:12px;display:inline-flex}
 .qr-wrap svg{width:176px;height:176px;display:block}
@@ -119,7 +121,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
           <div class="st-list" id="st-list"></div>
           <div class="chart-box" id="chart-box">
             <div class="chart-hd"><b id="ch-title">趨勢</b><span id="ch-stat"></span></div>
+            <div class="chart-rg" id="ch-rg"></div>
             <svg class="chart-svg" id="ch-svg" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
+            <div class="chart-ft"><span id="ch-from"></span><span id="ch-acc"></span><span>現在</span></div>
           </div>
         </div>
       </div>
@@ -135,7 +139,12 @@ button:disabled{opacity:.45;cursor:not-allowed}
 const $=id=>document.getElementById(id);
 const MODE_L={cool:'冷氣',dry:'除濕',fan_only:'送風',auto:'自動',heat:'暖氣'};
 const FAN_L={auto:'自動',quiet:'靜',low:'微',medium:'弱',high:'強',focus:'集中',diffuse:'擴散'};
+const FAN_ORDER=['auto','quiet','low','medium','high','focus','diffuse'];  // index = FanSpeed value
+// Capability flags absent from older firmware's /status count as supported.
+const has=(c,k)=>c[k]!==false;
 const SWH_L=[[1,'左 75°'],[2,'左 30°'],[3,'正前'],[4,'右 30°'],[5,'右 75°'],[0,'擺動']];
+const RANGES=[[6,'6 小時'],[24,'1 天'],[168,'7 天']];
+let chartRange=24;
 let S=null,H=null,activeChart=null,pollT=null,histT=0,busy=false,tempT=null;
 // After a command the device polls the AC at +1.5 s; the frame + ACK need a bit more.
 const CMD_REFRESH_MS=2500,TEMP_DEBOUNCE_MS=450,HIST_REFRESH_MS=60000;
@@ -196,14 +205,21 @@ function renderStatus(){
   ms.forEach(k=>mb.appendChild(btn(MODE_L[k],a.power&&a.mode===k,()=>cmd('mode='+k,{power:true,mode:k}))));
 
   const fb=$('fans');fb.innerHTML='';
-  ['auto','quiet','low','medium','high'].forEach(k=>fb.appendChild(btn(FAN_L[k],a.fan_speed===k,()=>cmd('fan='+k,{fan_speed:k}))));
+  const fmask=(typeof c.fan_mask==='number')?c.fan_mask:0x1F;
+  const fs=FAN_ORDER.filter((k,i)=>fmask&(1<<i));
+  fb.className='row g'+(fs.length>5?4:Math.max(fs.length,2));
+  fb.classList.toggle('hidden',!fs.length);
+  fs.forEach(k=>fb.appendChild(btn(FAN_L[k],a.fan_speed===k,()=>cmd('fan='+k,{fan_speed:k}))));
 
   const ft=$('feats');ft.innerHTML='';
   const items=[
-    ['eco','節電',a.eco,true],['boost','速冷',a.boost,true],
-    ['mildew','機體防霉',a.mildew,true],['frost_wash','凍結洗淨',a.frost_wash,true],
-    ['swing_v','上下風向擺動',a.swing_v,c.swing_v],['beeper','蜂鳴器',a.beeper,true]
+    ['eco','節電',a.eco,has(c,'eco')],['boost','速冷',a.boost,has(c,'boost')],
+    ['mildew','機體防霉',a.mildew,has(c,'mildew')],['frost_wash','凍結洗淨',a.frost_wash,has(c,'frost_wash')],
+    ['swing_v','上下風向擺動',a.swing_v,has(c,'swing_v')],['beeper','蜂鳴器',a.beeper,has(c,'beeper')]
   ];
+  const nf=items.filter(x=>x[3]).length;
+  ft.className='row '+(nf===4||nf===2?'g2':'g3');  // avoid a lone button on the last row
+  ft.classList.toggle('hidden',!nf);
   items.filter(x=>x[3]).forEach(([k,l,v])=>ft.appendChild(btn(l,!!v,()=>cmd(k+'='+(v?0:1),{[k]:!v}))));
 
   const swhSec=$('sw-h-sec'),swh=$('sw-h');
@@ -219,18 +235,19 @@ function renderStatus(){
     ['模式',MODE_L[a.mode]||a.mode],
     ['設定溫度',a.target_temp+' °C'],
     ['室內溫度',a.indoor_temp!=null?a.indoor_temp+' °C':'--','t'],
-    ['室內濕度',a.indoor_humidity!=null?a.indoor_humidity+' %':'--','h'],
-    ['室外溫度',a.outdoor_temp!=null?a.outdoor_temp+' °C':'--','o'],
-    ['風量',FAN_L[a.fan_speed]||a.fan_speed],
-    ['節電',a.eco?'開':'關'],
-    ['速冷',a.boost?'開':'關'],
-    ['機體防霉',a.mildew?'開':'關'],
-    ['凍結洗淨',a.frost_wash?'開':'關'],
-    ['上下擺動',a.swing_v?'開':'關'],
-    ['左右風向',swName],
-    ['蜂鳴器',a.beeper?'開':'靜音'],
+    ['室內濕度',a.indoor_humidity!=null?a.indoor_humidity+' %':'--','h',false,has(c,'humidity')],
+    ['室外溫度',a.outdoor_temp!=null?a.outdoor_temp+' °C':'--','o',false,has(c,'outdoor')],
+    ['風量',FAN_L[a.fan_speed]||a.fan_speed,null,false,fmask!==0],
+    ['節電',a.eco?'開':'關',null,false,has(c,'eco')],
+    ['速冷',a.boost?'開':'關',null,false,has(c,'boost')],
+    ['機體防霉',a.mildew?'開':'關',null,false,has(c,'mildew')],
+    ['凍結洗淨',a.frost_wash?'開':'關',null,false,has(c,'frost_wash')],
+    ['上下擺動',a.swing_v?'開':'關',null,false,has(c,'swing_v')],
+    ['左右風向',swName,null,false,has(c,'swing_h')],
+    ['蜂鳴器',a.beeper?'開':'靜音',null,false,has(c,'beeper')],
     ['冷氣異常',a.error_code?'異常碼 '+a.error_code:'正常',null,!!a.error_code]
-  ];
+  ].filter(r=>r[4]!==false);
+  if(activeChart&&!rows.some(r=>r[2]===activeChart)){activeChart=null;renderChart()}
   const sl=$('st-list');sl.innerHTML='';
   rows.forEach(([k,v,ck,warn])=>{
     const r=document.createElement('div');r.className='st-row';
@@ -261,30 +278,54 @@ function toggleChart(k){
   renderChart();
   if(activeChart)refreshHistory();
 }
+// Fixed time window (newest sample at the right edge) so early samples are not
+// stretched across the full width; empty samples (null) break the line.
+function setRange(h){chartRange=h;renderChart()}
 function renderChart(){
   const box=$('chart-box');
   if(!activeChart||!H){box.classList.remove('show');return}
   box.classList.add('show');
   const meta={t:['室內溫度','°C'],h:['室內濕度','%'],o:['室外溫度','°C']}[activeChart];
-  const raw=(H[activeChart]||[]).map((v,i)=>[i,v]).filter(p=>p[1]!==null);
-  $('ch-title').textContent=meta[0]+'趨勢（近 '+Math.max(1,Math.round(((H[activeChart]||[]).length*(H.step_s||300))/3600))+' 小時）';
+  const all=H[activeChart]||[],step=H.step_s||300,cap=Math.max(H.cap||72,all.length,2);
+  // Offer only ranges the device can hold (older firmware keeps 6 h).
+  const avail=RANGES.filter(([h])=>h*3600/step<=cap+1);
+  if(!avail.some(([h])=>h===chartRange))chartRange=avail.length?avail[avail.length-1][0]:6;
+  const rg=$('ch-rg');rg.innerHTML='';
+  if(avail.length>1)avail.forEach(([h,l])=>{
+    const b=document.createElement('button');b.className='chart-btn'+(h===chartRange?' on':'');
+    b.textContent=l;b.onclick=()=>setRange(h);rg.appendChild(b);
+  });
+  const label=(RANGES.find(([h])=>h===chartRange)||[0,chartRange+' 小時'])[1];
+  const w=Math.max(2,Math.min(cap,Math.round(chartRange*3600/step)));
+  const series=all.slice(-w),n=series.length;
+  $('ch-title').textContent=meta[0]+'趨勢（近 '+label+'）';
+  $('ch-from').textContent=label+'前';
+  const minutes=Math.round(Math.max(all.length-1,0)*step/60);
+  $('ch-acc').textContent=all.length?('已累積 '+(minutes>=2880?(Math.round(minutes/144)/10+' 天'):minutes>=60?(Math.round(minutes/6)/10+' 小時'):(minutes+' 分鐘'))):'';
   const svg=$('ch-svg');
-  if(raw.length<2){
-    $('ch-stat').textContent=raw.length?('目前 '+raw[0][1]+' '+meta[1]+'，累積中'):'尚無資料';
+  const vals=series.filter(v=>v!==null);
+  if(vals.length<2){
+    $('ch-stat').textContent=vals.length?('目前 '+vals[0]+' '+meta[1]+'，累積中'):'尚無資料';
     svg.innerHTML='';return;
   }
-  const vals=raw.map(p=>p[1]);
   const mn=Math.min(...vals),mx=Math.max(...vals),span=Math.max(mx-mn,1);
-  const tot=Math.max((H[activeChart].length-1),1);
   $('ch-stat').textContent='最低 '+mn+' / 最高 '+mx+' / 目前 '+vals[vals.length-1]+' '+meta[1];
-  const pts=raw.map(([i,v])=>{
-    const x=(i/tot)*288+6;
-    const y=90-((v-mn)/span)*76;
-    return x.toFixed(1)+','+y.toFixed(1);
-  }).join(' ');
-  const last=pts.split(' ').pop().split(',');
-  svg.innerHTML='<polyline fill="none" stroke="#1f7aff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="'+pts+'"/>'
-    +'<circle cx="'+last[0]+'" cy="'+last[1]+'" r="3.5" fill="#1f7aff"/>';
+  const X=i=>((w-n+i)/(w-1))*288+6,Y=v=>90-((v-mn)/span)*76;
+  const segs=[];let cur=[],lastPt=null;
+  series.forEach((v,i)=>{
+    if(v===null){if(cur.length)segs.push(cur);cur=[];return}
+    lastPt=[X(i),Y(v)];cur.push(lastPt[0].toFixed(1)+','+lastPt[1].toFixed(1));
+  });
+  if(cur.length)segs.push(cur);
+  const ns='vector-effect="non-scaling-stroke"';
+  // Dot as a round-capped zero-length stroke: stays circular under preserveAspectRatio=none.
+  const dot=p=>'<path d="M'+p[0].toFixed(1)+' '+p[1].toFixed(1)+'h0.01" stroke="#1f7aff" stroke-width="7" stroke-linecap="round" '+ns+'/>';
+  svg.innerHTML='<line x1="6" x2="294" y1="14" y2="14" stroke="#262c36" stroke-dasharray="3 3" '+ns+'/>'
+    +'<line x1="6" x2="294" y1="90" y2="90" stroke="#262c36" stroke-dasharray="3 3" '+ns+'/>'
+    +segs.map(sg=>sg.length>1
+      ?'<polyline fill="none" stroke="#1f7aff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" '+ns+' points="'+sg.join(' ')+'"/>'
+      :dot(sg[0].split(',').map(Number))).join('')
+    +dot(lastPt);
 }
 
 // Minimal ISO/IEC 18004 QR Code Version 2 (25x25), EC Level M (up to 26 bytes).

@@ -128,8 +128,33 @@ void test_resolve_probe_without_brand_inherits_cached_brand() {
 
 }  // namespace
 
+void test_fan_speed_mask_roundtrip_and_legacy_default() {
+  auto c = sample();
+  c.fan_speed_mask = 0x63;  // auto, quiet, focus, diffuse
+  auto blob = pack_capabilities_blob(c);
+  AirConditionerCapabilities out{};
+  assert(unpack_capabilities_blob(blob.data(), blob.size(), out));
+  assert(out.fan_speed_mask == 0x63);
+
+  // Blobs written before the mask existed have reserved == 0: standard speeds.
+  StoredCapabilitiesV2 legacy{};
+  std::memcpy(&legacy, blob.data(), sizeof(legacy));
+  legacy.base.reserved = 0;
+  assert(unpack_capabilities_blob(reinterpret_cast<const uint8_t *>(&legacy), sizeof(legacy), out));
+  assert(out.fan_speed && out.fan_speed_mask == 0x1F);
+}
+
+void test_equal_features_compares_fan_speed_mask() {
+  auto a = sample();
+  auto b = sample();
+  b.fan_speed_mask = 0x7F;
+  assert(!a.equal_features(b));
+}
+
 int main() {
   test_pack_unpack_roundtrip();
+  test_fan_speed_mask_roundtrip_and_legacy_default();
+  test_equal_features_compares_fan_speed_mask();
   test_unpack_rejects_bad_magic();
   test_unpack_rejects_bad_length();
   test_unpack_v1_blob_still_supported();
