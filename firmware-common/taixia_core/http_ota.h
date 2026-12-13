@@ -14,7 +14,10 @@ class TaiXiaUart;
 //   GET  /status      - JSON diagnostics (firmware version, partition, heap, RSSI, AC snapshot, optional extra diag fields)
 //   GET  /api/info    - Device name & optional pairing metadata for the web UI
 //   GET  /api/history - Recent indoor/outdoor temperature & humidity samples
-//   POST /api/cmd     - Local AC control endpoint (query or form-urlencoded parameters)
+//   POST /api/cmd     - Local AC control endpoint (query or form-urlencoded parameters).
+//                       Requires header "X-TaiXia-UI: 1": a custom header cannot be sent
+//                       cross-site without a CORS preflight (which this server never
+//                       grants), so other web pages cannot drive the AC (CSRF).
 //   POST /ota         - Streaming OTA update requiring header "X-OTA-Token"
 //
 // Optional product-specific fields for the "diag" object of /status.
@@ -30,6 +33,9 @@ struct WebUiInfo {
   const char *pairing_label = nullptr;
   const char *setup_code = nullptr;
   const char *setup_payload = nullptr;
+  // When set and it returns false (e.g. the accessory is already paired), /api/info
+  // withholds setup_code and setup_payload. nullptr means always expose them.
+  bool (*pairing_open)() = nullptr;
 };
 
 esp_err_t start_http_ota_server(TaiXiaUart *uart, StatusExtraFn extra = nullptr,

@@ -45,6 +45,7 @@ char g_ui_device_name[64] = {};
 char g_ui_pairing_label[64] = {};
 char g_ui_setup_code[32] = {};
 char g_ui_setup_payload[64] = {};
+bool (*g_ui_pairing_open)() = nullptr;
 
 const char *mode_to_str(AcMode mode) {
   switch (mode) {
@@ -327,13 +328,22 @@ esp_err_t index_get_handler(httpd_req_t *req) {
 }
 
 esp_err_t info_get_handler(httpd_req_t *req) {
-  char name_s[64], label_s[64], code_s[32], payload_s[64];
+  char name_s[64], label_s[64], code_s[32] = "", payload_s[64] = "";
+  bool (*pairing_open)() = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_ota_mutex);
+    pairing_open = g_ui_pairing_open;
+  }
+  // Never leak the setup code once paired: anyone on the LAN can reach this endpoint.
+  const bool expose_pairing = !pairing_open || pairing_open();
   {
     std::lock_guard<std::mutex> lock(g_ota_mutex);
     sanitize_json_utf8(g_ui_device_name, name_s, sizeof(name_s));
     sanitize_json_utf8(g_ui_pairing_label, label_s, sizeof(label_s));
-    sanitize_json_str(g_ui_setup_code, code_s, sizeof(code_s));
-    sanitize_json_str(g_ui_setup_payload, payload_s, sizeof(payload_s));
+    if (expose_pairing) {
+      sanitize_json_str(g_ui_setup_code, code_s, sizeof(code_s));
+      sanitize_json_str(g_ui_setup_payload, payload_s, sizeof(payload_s));
+    }
   }
   char resp[320];
   const int n = std::snprintf(
@@ -398,6 +408,11 @@ bool parse_int_strict(const char *s, int &out) {
 }
 
 esp_err_t cmd_post_handler(httpd_req_t *req) {
+  // CSRF guard: see http_ota.h. A plain cross-site <form> POST cannot carry this header.
+  if (httpd_req_get_hdr_value_len(req, "X-TaiXia-UI") == 0) {
+    httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Missing X-TaiXia-UI header");
+    return ESP_FAIL;
+  }
   if (!g_uart) {
     httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "UART unavailable");
     return ESP_FAIL;
@@ -695,6 +710,7 @@ esp_err_t start_http_ota_server(TaiXiaUart *uart, StatusExtraFn extra, void *ctx
   g_ui_pairing_label[0] = '\0';
   g_ui_setup_code[0] = '\0';
   g_ui_setup_payload[0] = '\0';
+  g_ui_pairing_open = ui ? ui->pairing_open : nullptr;
   if (ui) {
     if (ui->device_name) std::snprintf(g_ui_device_name, sizeof(g_ui_device_name), "%s", ui->device_name);
     if (ui->pairing_label) std::snprintf(g_ui_pairing_label, sizeof(g_ui_pairing_label), "%s", ui->pairing_label);

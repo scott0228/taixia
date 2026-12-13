@@ -84,8 +84,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
         <div class="card-h" onclick="tog('c-ctrl')"><span><span class="arr">▼</span>控制</span></div>
         <div class="card-b">
           <div class="row g2">
-            <button id="b-on" onclick="cmd('power=1')">開機</button>
-            <button id="b-off" onclick="cmd('power=0')">關機</button>
+            <button id="b-on" onclick="cmd('power=1',{power:true})">開機</button>
+            <button id="b-off" onclick="cmd('power=0',{power:false})">關機</button>
           </div>
           <div class="row g3" id="modes"></div>
           <div class="temp-bar" id="temp-bar">
@@ -136,30 +136,44 @@ const $=id=>document.getElementById(id);
 const MODE_L={cool:'冷氣',dry:'除濕',fan_only:'送風',auto:'自動',heat:'暖氣'};
 const FAN_L={auto:'自動',quiet:'靜',low:'微',medium:'弱',high:'強',focus:'集中',diffuse:'擴散'};
 const SWH_L=[[1,'左 75°'],[2,'左 30°'],[3,'正前'],[4,'右 30°'],[5,'右 75°'],[0,'擺動']];
-let S=null,H=null,activeChart=null,pollT=null,busy=false;
+let S=null,H=null,activeChart=null,pollT=null,histT=0,busy=false,tempT=null;
+// After a command the device polls the AC at +1.5 s; the frame + ACK need a bit more.
+const CMD_REFRESH_MS=2500,TEMP_DEBOUNCE_MS=450,HIST_REFRESH_MS=60000;
 
 function tog(id){$(id).classList.toggle('closed')}
 function toast(m){const e=$('toast');e.textContent=m;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),1800)}
 
-async function cmd(q){
-  if(busy)return;
+// Optimistically applies `patch` to S.ac so the UI reflects the choice immediately.
+async function cmd(q,patch){
+  if(busy)return false;
   busy=true;
+  if(patch&&S){Object.assign(S.ac,patch);renderStatus()}
   try{
-    const r=await fetch('/api/cmd?'+q,{method:'POST'});
+    const r=await fetch('/api/cmd?'+q,{method:'POST',headers:{'X-TaiXia-UI':'1'}});
     if(!r.ok)throw new Error(await r.text()||r.status);
     toast('已送出指令');
-    clearTimeout(pollT);
-    pollT=setTimeout(refreshStatus,1600);
   }catch(e){toast('指令失敗：'+e.message)}
-  finally{busy=false}
+  finally{
+    busy=false;
+    clearTimeout(pollT);
+    pollT=setTimeout(refreshStatus,CMD_REFRESH_MS);
+  }
+  return true;
 }
+// Rapid +/- taps only update the display; one command with the final value is sent.
 function stepTemp(d){
   if(!S)return;
   const r=S.capabilities.temp_range||[16,32];
   const nxt=Math.max(r[0],Math.min(r[1],(S.ac.target_temp||26)+d));
   S.ac.target_temp=nxt;
   $('t-val').textContent=nxt+' °C';
-  cmd('temp='+nxt);
+  clearTimeout(pollT);
+  clearTimeout(tempT);
+  tempT=setTimeout(sendTemp,TEMP_DEBOUNCE_MS);
+}
+async function sendTemp(){
+  tempT=null;
+  if(!(await cmd('temp='+S.ac.target_temp)))tempT=setTimeout(sendTemp,200);
 }
 function btn(txt,on,fn){const b=document.createElement('button');b.textContent=txt;if(on)b.className='on';b.onclick=fn;return b}
 
@@ -179,10 +193,10 @@ function renderStatus(){
   const mb=$('modes');mb.innerHTML='';
   const ms=['cool','heat','auto','dry','fan_only'].filter(k=>c.modes&&c.modes[k]);
   mb.className='row g'+Math.min(Math.max(ms.length,2),5);
-  ms.forEach(k=>mb.appendChild(btn(MODE_L[k],a.power&&a.mode===k,()=>cmd('mode='+k))));
+  ms.forEach(k=>mb.appendChild(btn(MODE_L[k],a.power&&a.mode===k,()=>cmd('mode='+k,{power:true,mode:k}))));
 
   const fb=$('fans');fb.innerHTML='';
-  ['auto','quiet','low','medium','high'].forEach(k=>fb.appendChild(btn(FAN_L[k],a.fan_speed===k,()=>cmd('fan='+k))));
+  ['auto','quiet','low','medium','high'].forEach(k=>fb.appendChild(btn(FAN_L[k],a.fan_speed===k,()=>cmd('fan='+k,{fan_speed:k}))));
 
   const ft=$('feats');ft.innerHTML='';
   const items=[
@@ -190,13 +204,13 @@ function renderStatus(){
     ['mildew','機體防霉',a.mildew,true],['frost_wash','凍結洗淨',a.frost_wash,true],
     ['swing_v','上下風向擺動',a.swing_v,c.swing_v],['beeper','蜂鳴器',a.beeper,true]
   ];
-  items.filter(x=>x[3]).forEach(([k,l,v])=>ft.appendChild(btn(l,!!v,()=>cmd(k+'='+(v?0:1)))));
+  items.filter(x=>x[3]).forEach(([k,l,v])=>ft.appendChild(btn(l,!!v,()=>cmd(k+'='+(v?0:1),{[k]:!v}))));
 
   const swhSec=$('sw-h-sec'),swh=$('sw-h');
   if(c.swing_h){
     swhSec.classList.remove('hidden');swh.innerHTML='';
     const cur=a.swing_h_level!==null&&a.swing_h_level!==undefined?a.swing_h_level:(a.swing_h?0:3);
-    SWH_L.forEach(([lv,lb])=>swh.appendChild(btn(lb,cur===lv,()=>cmd('swing_h_level='+lv))));
+    SWH_L.forEach(([lv,lb])=>swh.appendChild(btn(lb,cur===lv,()=>cmd('swing_h_level='+lv,{swing_h_level:lv,swing_h:lv===0}))));
   }else swhSec.classList.add('hidden');
 
   const swName=a.swing_h_level!=null?(SWH_L.find(x=>x[0]===a.swing_h_level)?.[1]||'--'):(a.swing_h?'擺動':'固定');
@@ -352,13 +366,18 @@ async function refreshInfo(){
 }
 async function refreshStatus(){
   try{
-    S=await (await fetch('/status')).json();
+    const ns=await (await fetch('/status')).json();
+    // Keep the locally edited target while a debounced temp command is pending.
+    if(tempT&&S)ns.ac.target_temp=S.ac.target_temp;
+    S=ns;
     renderStatus();
   }catch(_){$('conn').innerHTML='<span class="dot err"></span>離線'}
+  if(activeChart&&Date.now()-histT>HIST_REFRESH_MS)refreshHistory();
   clearTimeout(pollT);
   pollT=setTimeout(refreshStatus,5000);
 }
 async function refreshHistory(){
+  histT=Date.now();
   try{
     H=await (await fetch('/api/history')).json();
     renderChart();

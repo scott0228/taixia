@@ -61,6 +61,7 @@ void maybe_mark_ready() {
       .pairing_label = "HomeKit 配對（加入「家庭」App）",
       .setup_code = CONFIG_TAIXIA_HAP_SETUP_CODE,
       .setup_payload = g_setup_payload[0] ? g_setup_payload : nullptr,
+      .pairing_open = [] { return hap_get_paired_controller_count() == 0; },
   };
   const esp_err_t err = taixia::start_http_ota_server(
       &g_uart,
