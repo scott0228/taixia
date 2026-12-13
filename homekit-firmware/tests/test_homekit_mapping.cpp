@@ -223,6 +223,46 @@ void test_contact_state_for() {
   assert(contact_state_for(s) == 0);
 }
 
+void test_view_auto_cool_only_never_heats() {
+  auto caps = AirConditionerCapabilities::all_enabled();
+  caps.mode_heat = false;
+  AirConditionerState s = running(AcMode::kAuto);
+  s.has_indoor_temp = true;
+  s.indoor_temp_c = 22;  // below target 26
+  auto v = heater_cooler_view(s, caps, AcMode::kCool);
+  assert(v.target_state == kTargetAuto);
+  assert(v.current_state == kIdle);
+  s.indoor_temp_c = 28;
+  assert(heater_cooler_view(s, caps, AcMode::kCool).current_state == kCooling);
+}
+
+void test_accessory_schema_signature() {
+  auto base = AirConditionerCapabilities::all_enabled();
+  const uint32_t mask = (1u << static_cast<unsigned>(Aid::kAc)) | (1u << static_cast<unsigned>(Aid::kEco));
+  const uint32_t s0 = accessory_schema_signature(mask, base);
+
+  // Changing aid_mask changes signature.
+  assert(accessory_schema_signature(mask | (1u << static_cast<unsigned>(Aid::kBoost)), base) != s0);
+
+  // Changing aid 2 schema/metadata fields changes signature even with identical aid_mask.
+  auto c = base; c.mode_auto = false;
+  assert(accessory_schema_signature(mask, c) != s0);
+  c = base; c.mode_heat = false;
+  assert(accessory_schema_signature(mask, c) != s0);
+  c = base; c.fan_speed = false;
+  assert(accessory_schema_signature(mask, c) != s0);
+  c = base; c.swing_vertical = false; c.swing_horizontal = false;
+  assert(accessory_schema_signature(mask, c) != s0);
+  c = base; c.min_temp_c = 18;
+  assert(accessory_schema_signature(mask, c) != s0);
+  c = base; c.max_temp_c = 30;
+  assert(accessory_schema_signature(mask, c) != s0);
+
+  // Switching which swing axis is used keeps a single SwingMode char: same signature.
+  c = base; c.swing_vertical = false; c.swing_horizontal = true;
+  assert(accessory_schema_signature(mask, c) == s0);
+}
+
 void test_should_apply_threshold_write() {
   // Cool mode: only CoolingThreshold writes count, even when equal to reported.
   assert(should_apply_threshold_write(true, kTargetCool, 25, 25));
@@ -249,6 +289,7 @@ int main() {
   test_view_cooling();
   test_view_heating();
   test_view_auto();
+  test_view_auto_cool_only_never_heats();
   test_view_in_dry_is_active_idle();
   test_view_unknown_mode_falls_back_to_cool();
   test_view_swing_follows_caps();
@@ -260,6 +301,7 @@ int main() {
   test_clamp_setpoint();
   test_accessory_supported();
   test_contact_state_for();
+  test_accessory_schema_signature();
   test_should_apply_threshold_write();
   std::printf("All homekit_mapping unit tests PASSED.\n");
   return 0;

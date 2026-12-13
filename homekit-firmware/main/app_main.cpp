@@ -26,6 +26,10 @@
 
 static_assert(sizeof(CONFIG_TAIXIA_WIFI_SSID) > 1,
               "Wi-Fi SSID is empty: set TaiXia HomeKit -> Wi-Fi SSID in menuconfig (idf.py menuconfig)");
+static_assert(sizeof(CONFIG_TAIXIA_HAP_SETUP_CODE) == 11,
+              "HomeKit setup code must be 10 characters in xxx-xx-xxx format");
+static_assert(sizeof(CONFIG_TAIXIA_HAP_SETUP_ID) == 5,
+              "HomeKit setup ID must be exactly 4 alphanumeric characters");
 
 namespace {
 
@@ -33,35 +37,34 @@ constexpr const char *kTag = "taixia.hk";
 constexpr uint32_t kCapabilityProbeTimeoutMs = 5000;
 // A pending-verify image that never gets confirmed reboots so the bootloader rolls back.
 constexpr uint32_t kUnconfirmedOtaRebootSec = 300;
+// Default SDK queue depth is 8, smaller than our 18 characteristic slots; size it
+// with headroom so a full-state sync never drops EVENT notifications.
+constexpr uint8_t kHapMaxEventNotifChars = 24;
 
 taixia::TaiXiaUart g_uart;
 taixia::HomeKitAcBridge g_bridge;
 std::atomic<bool> g_has_ip{false};
 std::atomic<bool> g_hap_started{false};
-// Filled before Wi-Fi starts; HAP keeps pointers into it, so it lives forever.
+// Filled before Wi-Fi starts; lives for the full process lifetime.
 taixia::hk::DeviceIdentity g_identity{};
-std::atomic<bool> g_ota_started{false};
 
 // Called from the IP event and right after hap_start(); acts once both hold.
-// Rollback is confirmed only once the status/OTA server is actually listening;
-// on failure the flag is reset so the next IP event retries.
+// start_http_ota_server() is mutex-protected and idempotent, so rollback is
+// confirmed only after the status/OTA server is actually listening.
 void maybe_mark_ready() {
   if (!g_has_ip.load() || !g_hap_started.load()) {
     return;
   }
-  if (!g_ota_started.exchange(true)) {
-    const esp_err_t err = taixia::start_http_ota_server(
-        &g_uart,
-        [](char *b, size_t n, void *c) {
-          return static_cast<const taixia::HomeKitAcBridge *>(c)->write_status_json(b, n);
-        },
-        &g_bridge);
-    if (err != ESP_OK) {
-      ESP_LOGE(kTag, "HTTP OTA server start failed: %s; not confirming OTA, will retry on next IP event",
-               esp_err_to_name(err));
-      g_ota_started.store(false);
-      return;
-    }
+  const esp_err_t err = taixia::start_http_ota_server(
+      &g_uart,
+      [](char *b, size_t n, void *c) {
+        return static_cast<const taixia::HomeKitAcBridge *>(c)->write_status_json(b, n);
+      },
+      &g_bridge);
+  if (err != ESP_OK) {
+    ESP_LOGE(kTag, "HTTP OTA server start failed: %s; not confirming OTA, will retry on next IP event",
+             esp_err_to_name(err));
+    return;
   }
   taixia::schedule_ota_rollback_confirm();
 }
@@ -198,14 +201,34 @@ extern "C" void app_main() {
   const taixia::AirConditionerCapabilities caps = resolve_and_log_capabilities();
   g_uart.set_capabilities(caps);
 
+  // hap_set_config() must run before hap_init().
+  hap_cfg_t hap_cfg{};
+  if (hap_get_config(&hap_cfg) == HAP_SUCCESS) {
+    hap_cfg.max_event_notif_chars = kHapMaxEventNotifChars;
+    int cfg_rc = hap_set_config(&hap_cfg);
+    if (cfg_rc != HAP_SUCCESS) fatal_hap("hap_set_config", cfg_rc);
+  }
+
   int rc = hap_init(HAP_TRANSPORT_WIFI);
   if (rc != HAP_SUCCESS) fatal_hap("hap_init", rc);
   add_bridge_accessory();
-  err = g_bridge.init(&g_uart, caps);
+  err = g_bridge.init(&g_uart, caps, g_identity.mac4);
   if (err != ESP_OK) {
     ESP_LOGE(kTag, "bridge init failed: %s", esp_err_to_name(err));
     abort();
   }
+  // Seed initial state from the capability probe and bring up the UART command
+  // queue before hap_start() so early HomeKit reads/writes see real state.
+  const taixia::AirConditionerState initial_state = g_uart.get_state();
+  if (initial_state.valid) {
+    g_bridge.notify_ac_state(initial_state);
+  }
+  err = g_uart.start([](const taixia::AirConditionerState &st) { g_bridge.notify_ac_state(st); });
+  if (err != ESP_OK) {
+    ESP_LOGE(kTag, "uart start failed: %s", esp_err_to_name(err));
+    abort();
+  }
+
   hap_set_setup_code(CONFIG_TAIXIA_HAP_SETUP_CODE);
   rc = hap_set_setup_id(CONFIG_TAIXIA_HAP_SETUP_ID);
   if (rc != HAP_SUCCESS) fatal_hap("hap_set_setup_id", rc);
@@ -220,16 +243,6 @@ extern "C" void app_main() {
   g_bridge.on_hap_started();
   g_hap_started.store(true);
   maybe_mark_ready();
-
-  err = g_uart.start([](const taixia::AirConditionerState &st) { g_bridge.notify_ac_state(st); });
-  if (err != ESP_OK) {
-    ESP_LOGE(kTag, "uart start failed: %s", esp_err_to_name(err));
-    abort();
-  }
-  const taixia::AirConditionerState initial_state = g_uart.get_state();
-  if (initial_state.valid) {
-    g_bridge.notify_ac_state(initial_state);
-  }
 
   ESP_LOGI(kTag, "TaiXia HomeKit firmware started (free heap: %lu)",
            static_cast<unsigned long>(esp_get_free_heap_size()));

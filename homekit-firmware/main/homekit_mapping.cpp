@@ -14,7 +14,7 @@ uint8_t target_for_mode(AcMode mode, const AirConditionerCapabilities &caps) {
   return kTargetCool;
 }
 
-uint8_t current_for_running(const AirConditionerState &s) {
+uint8_t current_for_running(const AirConditionerState &s, const AirConditionerCapabilities &caps) {
   switch (s.mode) {
     case AcMode::kCool:
       return kCooling;
@@ -23,7 +23,7 @@ uint8_t current_for_running(const AirConditionerState &s) {
     case AcMode::kAuto:
       if (!s.has_indoor_temp) return kIdle;
       if (s.indoor_temp_c > s.target_temp_c) return kCooling;
-      if (s.indoor_temp_c < s.target_temp_c) return kHeating;
+      if (s.indoor_temp_c < s.target_temp_c && caps.mode_heat) return kHeating;
       return kIdle;
     default:
       return kIdle;
@@ -40,7 +40,7 @@ HeaterCoolerView heater_cooler_view(const AirConditionerState &s, const AirCondi
                                     AcMode last_hvac) {
   HeaterCoolerView v{};
   v.active = s.power ? 1 : 0;
-  v.current_state = s.power ? current_for_running(s) : kInactive;
+  v.current_state = s.power ? current_for_running(s, caps) : static_cast<uint8_t>(kInactive);
   const bool hvac_mode = s.mode == AcMode::kCool || s.mode == AcMode::kHeat || s.mode == AcMode::kAuto;
   v.target_state = target_for_mode(s.power && hvac_mode ? s.mode : last_hvac, caps);
   v.threshold_c = static_cast<float>(s.target_temp_c);
@@ -116,6 +116,22 @@ bool accessory_supported(Aid aid, const AirConditionerCapabilities &caps) {
       return caps.beeper;
   }
   return false;
+}
+
+uint32_t accessory_schema_signature(uint32_t aid_mask, const AirConditionerCapabilities &caps) {
+  const auto clamp7 = [](int16_t v) -> uint32_t {
+    if (v < 0) return 0u;
+    if (v > 127) return 127u;
+    return static_cast<uint32_t>(v);
+  };
+  uint32_t sig = aid_mask & 0x1FFFu;
+  if (caps.mode_auto) sig |= (1u << 13);
+  if (caps.mode_heat) sig |= (1u << 14);
+  if (caps.fan_speed) sig |= (1u << 15);
+  if (caps.swing_vertical || caps.swing_horizontal) sig |= (1u << 16);
+  sig |= (clamp7(caps.min_temp_c) << 17);
+  sig |= (clamp7(caps.max_temp_c) << 24);
+  return sig;
 }
 
 uint8_t contact_state_for(const AirConditionerState &s) { return (s.has_error_code && s.error_code != 0) ? 1 : 0; }

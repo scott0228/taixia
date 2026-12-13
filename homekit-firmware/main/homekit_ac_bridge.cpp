@@ -19,9 +19,11 @@ namespace {
 
 constexpr const char *kTag = "taixia.hk.bridge";
 constexpr const char *kNvsNamespace = "taixia_hk";
-constexpr const char *kNvsAidMaskKey = "aid_mask";
+constexpr const char *kNvsSchemaSigKey = "schema_sig";
 
 inline uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL); }
+
+inline float clamp_float(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 const char *aid_name(hk::Aid aid) {
   switch (aid) {
@@ -102,8 +104,12 @@ bool HomeKitAcBridge::aid_enabled(hk::Aid aid) const {
 }
 
 hap_acc_t *HomeKitAcBridge::make_accessory(hk::Aid aid, const char *name) {
-  char serial[16];
-  std::snprintf(serial, sizeof(serial), "TXAC%04u", static_cast<unsigned>(aid));
+  char serial[20];
+  if (mac4_[0] != '\0') {
+    std::snprintf(serial, sizeof(serial), "TXAC-%s-%02u", mac4_, static_cast<unsigned>(aid));
+  } else {
+    std::snprintf(serial, sizeof(serial), "TXAC%04u", static_cast<unsigned>(aid));
+  }
   hap_acc_cfg_t cfg = {};
   cfg.name = const_cast<char *>(name);
   cfg.manufacturer = const_cast<char *>("TaiXia");
@@ -121,6 +127,8 @@ void HomeKitAcBridge::add_switch(hk::Aid aid, const char *name, Slot slot) {
   hap_acc_t *acc = make_accessory(aid, name);
   hap_serv_t *hs = hap_serv_switch_create(false);
   if (!acc || !hs) {
+    if (hs) hap_serv_delete(hs);
+    if (acc) hap_acc_delete(acc);
     ESP_LOGE(kTag, "failed to create switch accessory aid=%u", static_cast<unsigned>(aid));
     return;
   }
@@ -140,6 +148,8 @@ esp_err_t HomeKitAcBridge::build_ac() {
   const float initial_c = static_cast<float>(hk::clamp_setpoint(26.0f, caps_));
   hap_serv_t *hs = hap_serv_heater_cooler_create(0, 25.0f, hk::kInactive, hk::kTargetCool);
   if (!acc || !hs) {
+    if (hs) hap_serv_delete(hs);
+    if (acc) hap_acc_delete(acc);
     ESP_LOGE(kTag, "failed to create AC accessory");
     return ESP_FAIL;
   }
@@ -194,11 +204,15 @@ esp_err_t HomeKitAcBridge::build_ac() {
   return ESP_OK;
 }
 
-esp_err_t HomeKitAcBridge::init(TaiXiaUart *uart, const AirConditionerCapabilities &caps) {
+esp_err_t HomeKitAcBridge::init(TaiXiaUart *uart, const AirConditionerCapabilities &caps, const char *mac4) {
   if (!uart) return ESP_ERR_INVALID_ARG;
   uart_ = uart;
   caps_ = caps;
   last_hvac_ = AcMode::kCool;
+  mac4_[0] = '\0';
+  if (mac4 && mac4[0] != '\0') {
+    std::snprintf(mac4_, sizeof(mac4_), "%.4s", mac4);
+  }
 
   mutex_ = xSemaphoreCreateMutex();
   if (!mutex_) return ESP_ERR_NO_MEM;
@@ -241,6 +255,9 @@ esp_err_t HomeKitAcBridge::init(TaiXiaUart *uart, const AirConditionerCapabiliti
       hap_acc_add_serv(acc, hs);
       hap_add_bridged_accessory(acc, static_cast<uint16_t>(hk::Aid::kHumidity));
       aid_mask_ |= (1u << static_cast<unsigned>(hk::Aid::kHumidity));
+    } else {
+      if (hs) hap_serv_delete(hs);
+      if (acc) hap_acc_delete(acc);
     }
   }
   if (aid_enabled(hk::Aid::kOutdoorTemp)) {
@@ -255,6 +272,9 @@ esp_err_t HomeKitAcBridge::init(TaiXiaUart *uart, const AirConditionerCapabiliti
       hap_acc_add_serv(acc, hs);
       hap_add_bridged_accessory(acc, static_cast<uint16_t>(hk::Aid::kOutdoorTemp));
       aid_mask_ |= (1u << static_cast<unsigned>(hk::Aid::kOutdoorTemp));
+    } else {
+      if (hs) hap_serv_delete(hs);
+      if (acc) hap_acc_delete(acc);
     }
   }
   if (aid_enabled(hk::Aid::kFault)) {
@@ -266,6 +286,9 @@ esp_err_t HomeKitAcBridge::init(TaiXiaUart *uart, const AirConditionerCapabiliti
       hap_acc_add_serv(acc, hs);
       hap_add_bridged_accessory(acc, static_cast<uint16_t>(hk::Aid::kFault));
       aid_mask_ |= (1u << static_cast<unsigned>(hk::Aid::kFault));
+    } else {
+      if (hs) hap_serv_delete(hs);
+      if (acc) hap_acc_delete(acc);
     }
   }
   static const Opt kToggles[] = {
@@ -279,21 +302,23 @@ esp_err_t HomeKitAcBridge::init(TaiXiaUart *uart, const AirConditionerCapabiliti
     if (aid_enabled(o.aid)) add_switch(o.aid, o.name, o.slot);
   }
 
+  schema_sig_ = hk::accessory_schema_signature(aid_mask_, caps_);
   uint32_t stored = 0;
   nvs_handle_t h;
   bool have_stored = false;
   if (nvs_open(kNvsNamespace, NVS_READONLY, &h) == ESP_OK) {
-    have_stored = nvs_get_u32(h, kNvsAidMaskKey, &stored) == ESP_OK;
+    have_stored = nvs_get_u32(h, kNvsSchemaSigKey, &stored) == ESP_OK;
     nvs_close(h);
   }
-  mask_changed_ = !have_stored || stored != aid_mask_;
-  ESP_LOGI(kTag, "accessories built: aid_mask=0x%04lx (stored %s0x%04lx)", static_cast<unsigned long>(aid_mask_),
+  schema_changed_ = !have_stored || stored != schema_sig_;
+  ESP_LOGI(kTag, "accessories built: aid_mask=0x%04lx schema=0x%08lx (stored %s0x%08lx)",
+           static_cast<unsigned long>(aid_mask_), static_cast<unsigned long>(schema_sig_),
            have_stored ? "" : "none/", static_cast<unsigned long>(stored));
   return ESP_OK;
 }
 
 void HomeKitAcBridge::on_hap_started() {
-  if (!mask_changed_) return;
+  if (!schema_changed_) return;
   // hap_update_config_number() only works once the HAP loop runs (after hap_start()).
   if (hap_update_config_number() != HAP_SUCCESS) {
     ESP_LOGW(kTag, "config number bump failed; will retry next boot");
@@ -301,11 +326,11 @@ void HomeKitAcBridge::on_hap_started() {
   }
   nvs_handle_t h;
   if (nvs_open(kNvsNamespace, NVS_READWRITE, &h) == ESP_OK) {
-    if (nvs_set_u32(h, kNvsAidMaskKey, aid_mask_) == ESP_OK) nvs_commit(h);
+    if (nvs_set_u32(h, kNvsSchemaSigKey, schema_sig_) == ESP_OK) nvs_commit(h);
     nvs_close(h);
   }
-  mask_changed_ = false;
-  ESP_LOGI(kTag, "accessory set changed, config number bumped");
+  schema_changed_ = false;
+  ESP_LOGI(kTag, "accessory schema changed, config number bumped");
 }
 
 // ---- write path -----------------------------------------------------------
@@ -314,30 +339,39 @@ int HomeKitAcBridge::write_cb(hap_write_data_t write_data[], int count, void *se
   auto *ctx = static_cast<ServCtx *>(serv_priv);
   if (!ctx || !ctx->self) return HAP_FAIL;
   HomeKitAcBridge *self = ctx->self;
-  for (int i = 0; i < count; i++) {
-    hap_write_data_t *w = &write_data[i];
+  bool any_err = false;
+  constexpr int kMaxBatch = 16;
+
+  for (int base = 0; base < count; base += kMaxBatch) {
+    const int n = (count - base < kMaxBatch) ? (count - base) : kMaxBatch;
+    hap_write_data_t *chunk = &write_data[base];
+    WriteOutcome outcomes[kMaxBatch];
     Plan plan;
-    bool update_written = true;
-    hap_val_t new_val = w->val;
     {
       Lock lock(self->mutex_);
       self->mark_write_locked();
-      self->diag_write_count_++;
+      self->diag_write_count_ += static_cast<uint32_t>(n);
       self->diag_last_aid_ = static_cast<uint16_t>(ctx->aid);
       if (ctx->aid == hk::Aid::kAc) {
-        self->handle_ac_write_locked(w, plan, update_written, new_val);
+        self->handle_ac_batch_locked(chunk, n, plan, outcomes);
       } else {
-        self->handle_switch_write_locked(ctx->aid, w, plan);
+        for (int i = 0; i < n; i++) {
+          outcomes[i] = {true, chunk[i].val, HAP_STATUS_SUCCESS};
+          self->handle_switch_write_locked(ctx->aid, &chunk[i], plan);
+        }
       }
     }
     // UART setters may block briefly; never call them under the mutex.
     self->run_plan(plan);
-    // Store the written value so a later push of the real AC state differs from
-    // it and therefore notifies the controller if the command did not take.
-    if (update_written) hap_char_update_val(w->hc, &new_val);
-    *(w->status) = HAP_STATUS_SUCCESS;
+    // Store accepted written values so a later push of the real AC state differs
+    // from them and notifies the controller if the command did not take.
+    for (int i = 0; i < n; i++) {
+      if (outcomes[i].update) hap_char_update_val(chunk[i].hc, &outcomes[i].val);
+      *(chunk[i].status) = outcomes[i].status;
+      if (outcomes[i].status != HAP_STATUS_SUCCESS) any_err = true;
+    }
   }
-  return HAP_SUCCESS;
+  return any_err ? HAP_FAIL : HAP_SUCCESS;
 }
 
 void HomeKitAcBridge::mark_write_locked() {
@@ -370,7 +404,7 @@ void HomeKitAcBridge::plan_power_locked(Plan &plan, bool power, AcMode mode) {
   a.type = Action::kPowerMode;
   a.flag = power;
   a.mode = mode;
-  plan.add(a);
+  plan.set(a);
 }
 
 void HomeKitAcBridge::plan_fan_locked(Plan &plan, FanSpeed speed) {
@@ -384,7 +418,7 @@ void HomeKitAcBridge::plan_fan_locked(Plan &plan, FanSpeed speed) {
   Action a;
   a.type = Action::kFan;
   a.fan = speed;
-  plan.add(a);
+  plan.set(a);
 }
 
 void HomeKitAcBridge::plan_mode_switch_locked(Plan &plan, bool on, AcMode target) {
@@ -397,84 +431,140 @@ void HomeKitAcBridge::plan_mode_switch_locked(Plan &plan, bool on, AcMode target
   plan_power_locked(plan, true, *next);
 }
 
-void HomeKitAcBridge::handle_ac_write_locked(hap_write_data_t *w, Plan &plan, bool &update_written,
-                                             hap_val_t &new_val) {
-  const char *uuid = hap_char_get_type_uuid(w->hc);
-  if (strcmp(uuid, HAP_CHAR_UUID_ACTIVE) == 0) {
-    bool power = false;
-    AcMode mode = AcMode::kCool;
-    effective_power_mode_locked(power, mode);
-    if (w->val.u != 0) {
+void HomeKitAcBridge::handle_ac_batch_locked(hap_write_data_t write_data[], int count, Plan &plan,
+                                             WriteOutcome outcomes[]) {
+  bool has_active = false;
+  bool active_on = false;
+  bool has_target = false;
+  AcMode target_mode = AcMode::kCool;
+
+  // Pass 1: settle power & HVAC target mode first so batch order (e.g.
+  // [Active=1, TargetState=Heat] or [RotationSpeed=33, Active=1]) never emits
+  // intermediate mode changes or reads a stale target mode.
+  for (int i = 0; i < count; i++) {
+    hap_write_data_t *w = &write_data[i];
+    outcomes[i] = {true, w->val, HAP_STATUS_SUCCESS};
+    const char *uuid = hap_char_get_type_uuid(w->hc);
+    if (strcmp(uuid, HAP_CHAR_UUID_ACTIVE) == 0) {
+      has_active = true;
+      active_on = w->val.u != 0;
+    } else if (strcmp(uuid, HAP_CHAR_UUID_TARGET_HEATER_COOLER_STATE) == 0) {
+      const auto mode = hk::target_state_to_mode(static_cast<uint8_t>(w->val.u), caps_);
+      if (mode.has_value()) {
+        has_target = true;
+        target_mode = *mode;
+      } else {
+        ESP_LOGW(kTag, "ignoring unsupported target state %u", static_cast<unsigned>(w->val.u));
+        outcomes[i].update = false;
+        outcomes[i].status = HAP_STATUS_VAL_INVALID;
+      }
+    }
+  }
+
+  bool power = false;
+  AcMode mode = AcMode::kCool;
+  effective_power_mode_locked(power, mode);
+  bool batch_power_off = false;
+  if (has_target) {
+    last_hvac_ = target_mode;
+    if (has_active && !active_on) {
+      batch_power_off = true;
+      plan_power_locked(plan, false, target_mode);
+    } else {
+      plan_power_locked(plan, true, target_mode);
+    }
+  } else if (has_active) {
+    if (active_on) {
       // R4: already running (any mode) -> no command, keep the current mode.
       if (!power) plan_power_locked(plan, true, last_hvac_);
     } else {
+      batch_power_off = true;
       plan_power_locked(plan, false, mode);
     }
-  } else if (strcmp(uuid, HAP_CHAR_UUID_TARGET_HEATER_COOLER_STATE) == 0) {
-    const auto mode = hk::target_state_to_mode(static_cast<uint8_t>(w->val.u), caps_);
-    if (mode.has_value()) {
-      last_hvac_ = *mode;
-      plan_power_locked(plan, true, *mode);
-    } else {
-      ESP_LOGW(kTag, "ignoring unsupported target state %u", static_cast<unsigned>(w->val.u));
-      update_written = false;
+  }
+
+  // Snapshot the pre-batch threshold baseline so both thresholds in one Auto
+  // PUT compare against the same reported/expected value regardless of order.
+  int16_t batch_reported_c = INT16_MIN;
+  if (has_expected_temp_) {
+    batch_reported_c = expected_temp_;
+  } else if (cache_[kSlotCool].has) {
+    batch_reported_c = static_cast<int16_t>(std::lround(cache_[kSlotCool].v));
+  }
+
+  // Pass 2: handle remaining characteristics against the settled power/mode.
+  for (int i = 0; i < count; i++) {
+    hap_write_data_t *w = &write_data[i];
+    const char *uuid = hap_char_get_type_uuid(w->hc);
+    if (strcmp(uuid, HAP_CHAR_UUID_ACTIVE) == 0 ||
+        strcmp(uuid, HAP_CHAR_UUID_TARGET_HEATER_COOLER_STATE) == 0) {
+      continue;
     }
-  } else if (strcmp(uuid, HAP_CHAR_UUID_COOLING_THRESHOLD_TEMPERATURE) == 0 ||
-             strcmp(uuid, HAP_CHAR_UUID_HEATING_THRESHOLD_TEMPERATURE) == 0) {
-    if (!std::isfinite(w->val.f)) {
-      ESP_LOGW(kTag, "ignoring non-finite threshold write");
-      update_written = false;
-      return;
-    }
-    const int16_t temp = hk::clamp_setpoint(w->val.f, caps_);
-    new_val.f = static_cast<float>(temp);
-    bool power = false;
-    AcMode mode = AcMode::kCool;
-    effective_power_mode_locked(power, mode);
-    const AcMode hvac = is_hvac_mode(mode, caps_) ? mode : last_hvac_;
-    const uint8_t target = hvac == AcMode::kHeat   ? hk::kTargetHeat
-                           : hvac == AcMode::kAuto ? hk::kTargetAuto
-                                                   : hk::kTargetCool;
-    const Cache &reported = cache_[kSlotCool];  // cool and heat are always pushed with the same value
-    const bool is_cooling = strcmp(uuid, HAP_CHAR_UUID_COOLING_THRESHOLD_TEMPERATURE) == 0;
-    const int16_t reported_c = reported.has ? static_cast<int16_t>(std::lround(reported.v)) : INT16_MIN;
-    if (hk::should_apply_threshold_write(is_cooling, target, temp, reported_c) &&
-        setpoint_dedup_.should_send(temp, now_ms())) {
-      Action a;
-      a.type = Action::kTemp;
-      a.temp = temp;
-      plan.add(a);
-    }
-  } else if (strcmp(uuid, HAP_CHAR_UUID_ROTATION_SPEED) == 0) {
-    float f = w->val.f;
-    if (!std::isfinite(f)) {
-      ESP_LOGW(kTag, "ignoring non-finite rotation speed write");
-      update_written = false;
-      return;
-    }
-    f = f < 0.0f ? 0.0f : (f > 100.0f ? 100.0f : f);
-    switch (percent_setting_action(static_cast<uint8_t>(std::lround(f)))) {
-      case PercentAction::kIgnore:
-        update_written = false;
-        break;
-      case PercentAction::kPowerOff: {
-        bool power = false;
-        AcMode mode = AcMode::kCool;
-        effective_power_mode_locked(power, mode);
-        plan_power_locked(plan, false, mode);
-        break;
+    if (strcmp(uuid, HAP_CHAR_UUID_COOLING_THRESHOLD_TEMPERATURE) == 0 ||
+        strcmp(uuid, HAP_CHAR_UUID_HEATING_THRESHOLD_TEMPERATURE) == 0) {
+      if (!std::isfinite(w->val.f)) {
+        ESP_LOGW(kTag, "ignoring non-finite threshold write");
+        outcomes[i].update = false;
+        outcomes[i].status = HAP_STATUS_VAL_INVALID;
+        continue;
       }
-      case PercentAction::kLow: plan_fan_locked(plan, FanSpeed::kLow); break;
-      case PercentAction::kMedium: plan_fan_locked(plan, FanSpeed::kMedium); break;
-      case PercentAction::kHigh: plan_fan_locked(plan, FanSpeed::kHigh); break;
+      const int16_t temp = hk::clamp_setpoint(w->val.f, caps_);
+      outcomes[i].val.f = static_cast<float>(temp);
+      effective_power_mode_locked(power, mode);
+      const AcMode hvac = is_hvac_mode(mode, caps_) ? mode : last_hvac_;
+      const uint8_t target = hvac == AcMode::kHeat   ? hk::kTargetHeat
+                             : hvac == AcMode::kAuto ? hk::kTargetAuto
+                                                     : hk::kTargetCool;
+      const bool is_cooling = strcmp(uuid, HAP_CHAR_UUID_COOLING_THRESHOLD_TEMPERATURE) == 0;
+      if (hk::should_apply_threshold_write(is_cooling, target, temp, batch_reported_c) &&
+          setpoint_dedup_.should_send(temp, now_ms())) {
+        has_expected_temp_ = true;
+        expected_temp_ = temp;
+        Action a;
+        a.type = Action::kTemp;
+        a.temp = temp;
+        plan.set(a);
+      }
+    } else if (strcmp(uuid, HAP_CHAR_UUID_ROTATION_SPEED) == 0) {
+      float f = w->val.f;
+      if (!std::isfinite(f)) {
+        ESP_LOGW(kTag, "ignoring non-finite rotation speed write");
+        outcomes[i].update = false;
+        outcomes[i].status = HAP_STATUS_VAL_INVALID;
+        continue;
+      }
+      f = clamp_float(f, 0.0f, 100.0f);
+      switch (percent_setting_action(static_cast<uint8_t>(std::lround(f)))) {
+        case PercentAction::kIgnore:
+          outcomes[i].update = false;
+          outcomes[i].status = HAP_STATUS_VAL_INVALID;
+          break;
+        case PercentAction::kPowerOff:
+          if (!batch_power_off) {
+            effective_power_mode_locked(power, mode);
+            plan_power_locked(plan, false, mode);
+            batch_power_off = true;
+          }
+          break;
+        case PercentAction::kLow:
+          if (!batch_power_off) plan_fan_locked(plan, FanSpeed::kLow);
+          break;
+        case PercentAction::kMedium:
+          if (!batch_power_off) plan_fan_locked(plan, FanSpeed::kMedium);
+          break;
+        case PercentAction::kHigh:
+          if (!batch_power_off) plan_fan_locked(plan, FanSpeed::kHigh);
+          break;
+      }
+    } else if (strcmp(uuid, HAP_CHAR_UUID_SWING_MODE) == 0) {
+      Action a;
+      a.type = hk::swing_uses_vertical(caps_) ? Action::kSwingV : Action::kSwingH;
+      a.flag = w->val.u != 0;
+      plan.set(a);
+    } else {
+      outcomes[i].update = false;
+      outcomes[i].status = HAP_STATUS_VAL_INVALID;
     }
-  } else if (strcmp(uuid, HAP_CHAR_UUID_SWING_MODE) == 0) {
-    Action a;
-    a.type = hk::swing_uses_vertical(caps_) ? Action::kSwingV : Action::kSwingH;
-    a.flag = w->val.u != 0;
-    plan.add(a);
-  } else {
-    update_written = false;
   }
 }
 
@@ -492,7 +582,7 @@ void HomeKitAcBridge::handle_switch_write_locked(hk::Aid aid, hap_write_data_t *
     case hk::Aid::kBeeper: a.type = Action::kBeeper; break;
     default: return;
   }
-  plan.add(a);
+  plan.set(a);
 }
 
 void HomeKitAcBridge::run_plan(const Plan &plan) {
@@ -587,18 +677,20 @@ void HomeKitAcBridge::apply_state_locked(const AirConditionerState &st) {
   const bool force = sync_policy_.take_force_full();
   // The settle window is over, so the AC report is authoritative again.
   has_expected_ = false;
+  has_expected_temp_ = false;
   diag_apply_count_++;
 
   if (is_hvac_mode(st.mode, caps_)) last_hvac_ = st.mode;
 
   const hk::HeaterCoolerView v = hk::heater_cooler_view(st, caps_, last_hvac_);
   push(kSlotActive, Kind::kU8, v.active, force);
-  if (st.has_indoor_temp) push(kSlotCurTemp, Kind::kFloat, static_cast<float>(st.indoor_temp_c), force);
+  if (st.has_indoor_temp) {
+    push(kSlotCurTemp, Kind::kFloat, clamp_float(static_cast<float>(st.indoor_temp_c), 0.0f, 100.0f), force);
+  }
   push(kSlotCurState, Kind::kU8, v.current_state, force);
   push(kSlotTarget, Kind::kU8, v.target_state, force);
   const hk::ThresholdRange range = hk::threshold_range(caps_);
-  float thr = v.threshold_c;
-  thr = thr < range.min_c ? range.min_c : (thr > range.max_c ? range.max_c : thr);
+  const float thr = clamp_float(v.threshold_c, range.min_c, range.max_c);
   push(kSlotCool, Kind::kFloat, thr, force);
   push(kSlotHeat, Kind::kFloat, thr, force);
   push(kSlotRotation, Kind::kFloat, v.rotation_pct, force);
@@ -606,8 +698,12 @@ void HomeKitAcBridge::apply_state_locked(const AirConditionerState &st) {
 
   push(kSlotFanSwitch, Kind::kBool, mode_switch_is_on(st.power, st.mode, AcMode::kFanOnly), force);
   push(kSlotDrySwitch, Kind::kBool, mode_switch_is_on(st.power, st.mode, AcMode::kDry), force);
-  if (st.has_indoor_humidity) push(kSlotHumidity, Kind::kFloat, static_cast<float>(st.indoor_humidity), force);
-  if (st.has_outdoor_temp) push(kSlotOutdoor, Kind::kFloat, static_cast<float>(st.outdoor_temp_c), force);
+  if (st.has_indoor_humidity) {
+    push(kSlotHumidity, Kind::kFloat, clamp_float(static_cast<float>(st.indoor_humidity), 0.0f, 100.0f), force);
+  }
+  if (st.has_outdoor_temp) {
+    push(kSlotOutdoor, Kind::kFloat, clamp_float(static_cast<float>(st.outdoor_temp_c), -40.0f, 100.0f), force);
+  }
   push(kSlotFault, Kind::kU8, hk::contact_state_for(st), force);
   push(kSlotEco, Kind::kBool, st.eco, force);
   push(kSlotBoost, Kind::kBool, st.boost, force);

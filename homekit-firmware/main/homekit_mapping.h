@@ -77,6 +77,10 @@ enum class Aid : uint16_t {
 // Capabilities only; the Kconfig mask is ANDed by the bridge.
 bool accessory_supported(Aid aid, const AirConditionerCapabilities &caps);
 
+// Fingerprint of the HAP accessory database layout (which aids exist plus aid 2's
+// modes, optional characteristics and temperature bounds). Any change requires a c# bump.
+uint32_t accessory_schema_signature(uint32_t aid_mask, const AirConditionerCapabilities &caps);
+
 // ContactSensorState: error code != 0 -> 1 (not detected / open), otherwise 0.
 uint8_t contact_state_for(const AirConditionerState &s);
 

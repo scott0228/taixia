@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "device_identity.h"
 
@@ -15,6 +16,7 @@ void test_identity_uses_last_two_mac_bytes() {
   assert(std::strcmp(id.name, "TaiXia 冷氣 F887") == 0);
   assert(std::strcmp(id.hostname, "taixia-hk-f887") == 0);
   assert(std::strcmp(id.serial, "TXAC-70C39652F887") == 0);
+  assert(std::strcmp(id.mac4, "F887") == 0);
 }
 
 void test_identity_zero_pads_hex() {
@@ -23,6 +25,30 @@ void test_identity_zero_pads_hex() {
   assert(std::strcmp(id.name, "AC 0A05") == 0);
   assert(std::strcmp(id.hostname, "taixia-hk-0a05") == 0);
   assert(std::strcmp(id.serial, "TXAC-000102030A05") == 0);
+  assert(std::strcmp(id.mac4, "0A05") == 0);
+}
+
+void test_identity_empty_base_name() {
+  DeviceIdentity id1 = make_device_identity("", kMac);
+  assert(std::strcmp(id1.name, "F887") == 0);
+  DeviceIdentity id2 = make_device_identity(nullptr, kMac);
+  assert(std::strcmp(id2.name, "F887") == 0);
+}
+
+void test_identity_truncates_utf8_cleanly() {
+  // 25 copies of "冷" (3 bytes each = 75 bytes > max_base 58 bytes).
+  // 58 / 3 = 19 complete characters = 57 bytes, plus " F887" (5 bytes) = 62 bytes.
+  std::string long_zh;
+  for (int i = 0; i < 25; ++i) long_zh += "\xE5\x86\xB7";
+  DeviceIdentity id = make_device_identity(long_zh.c_str(), kMac);
+  const size_t len = std::strlen(id.name);
+  assert(len == 57 + 5);
+  assert(std::strcmp(id.name + 57, " F887") == 0);
+  for (size_t i = 0; i < 57; i += 3) {
+    assert(static_cast<uint8_t>(id.name[i]) == 0xE5);
+    assert(static_cast<uint8_t>(id.name[i + 1]) == 0x86);
+    assert(static_cast<uint8_t>(id.name[i + 2]) == 0xB7);
+  }
 }
 
 void test_identity_truncates_long_base_name() {
@@ -41,7 +67,9 @@ void test_identity_truncates_long_base_name() {
 int main() {
   test_identity_uses_last_two_mac_bytes();
   test_identity_zero_pads_hex();
+  test_identity_empty_base_name();
   test_identity_truncates_long_base_name();
+  test_identity_truncates_utf8_cleanly();
   std::printf("All device_identity unit tests PASSED.\n");
   return 0;
 }

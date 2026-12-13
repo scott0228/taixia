@@ -26,7 +26,8 @@ class HomeKitAcBridge {
   HomeKitAcBridge &operator=(const HomeKitAcBridge &) = delete;
 
   // Must run after hap_init() and before hap_start().
-  esp_err_t init(TaiXiaUart *uart, const AirConditionerCapabilities &caps);
+  // mac4 (optional 4-char hex suffix) gives bridged accessories per-board serials.
+  esp_err_t init(TaiXiaUart *uart, const AirConditionerCapabilities &caps, const char *mac4 = nullptr);
 
   // Call right after hap_start() succeeded. If the set of accessories changed
   // since the last boot, bumps the HAP config number (c#) and persists the mask.
@@ -89,9 +90,24 @@ class HomeKitAcBridge {
     FanSpeed fan = FanSpeed::kAuto;
   };
   struct Plan {
-    Action a[2];
+    static constexpr int kMaxActions = 4;
+    Action a[kMaxActions];
     int n = 0;
-    void add(const Action &x) { if (n < 2) a[n++] = x; }
+    void set(const Action &x) {
+      for (int i = 0; i < n; i++) {
+        if (a[i].type == x.type) {
+          a[i] = x;
+          return;
+        }
+      }
+      if (n < kMaxActions) a[n++] = x;
+    }
+  };
+
+  struct WriteOutcome {
+    bool update = false;
+    hap_val_t val = {};
+    hap_status_t status = HAP_STATUS_SUCCESS;
   };
 
   class Lock;
@@ -113,7 +129,7 @@ class HomeKitAcBridge {
   void plan_power_locked(Plan &plan, bool power, AcMode mode);
   void plan_fan_locked(Plan &plan, FanSpeed speed);
   void plan_mode_switch_locked(Plan &plan, bool on, AcMode target);
-  void handle_ac_write_locked(hap_write_data_t *w, Plan &plan, bool &update_written, hap_val_t &new_val);
+  void handle_ac_batch_locked(hap_write_data_t write_data[], int count, Plan &plan, WriteOutcome outcomes[]);
   void handle_switch_write_locked(hk::Aid aid, hap_write_data_t *w, Plan &plan);
   void apply_state_locked(const AirConditionerState &st);
   void push(Slot slot, Kind kind, float v, bool force);
@@ -129,7 +145,11 @@ class HomeKitAcBridge {
   esp_timer_handle_t write_poll_timer_ = nullptr;
   esp_timer_handle_t deferred_apply_timer_ = nullptr;
 
-  ServCtx ctx_[13];
+  static constexpr size_t kMaxAidSlots = 13;
+  static_assert(static_cast<size_t>(hk::Aid::kBeeper) < kMaxAidSlots, "ctx_ too small for Aid values");
+
+  ServCtx ctx_[kMaxAidSlots];
+  char mac4_[5] = {};
   hap_char_t *chars_[kSlotCount] = {};
   Cache cache_[kSlotCount];
 
@@ -139,11 +159,14 @@ class HomeKitAcBridge {
   bool has_expected_ = false;
   bool expected_power_ = false;
   AcMode expected_mode_ = AcMode::kCool;
+  bool has_expected_temp_ = false;
+  int16_t expected_temp_ = 26;
   bool has_state_ = false;
   AirConditionerState last_state_{};
 
   uint32_t aid_mask_ = 0;
-  bool mask_changed_ = false;
+  uint32_t schema_sig_ = 0;
+  bool schema_changed_ = false;
 
   uint32_t diag_write_count_ = 0;
   uint16_t diag_last_aid_ = 0;
