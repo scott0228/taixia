@@ -29,7 +29,7 @@ idf.py build
 idf.py -p /dev/cu.usbmodem* flash monitor
 ```
 
-> 若曾以其他設定建置過，先刪除 `homekit-firmware/sdkconfig` 才會套用 `sdkconfig.defaults` 的新預設值。
+> 若曾以其他設定建置過，先刪除 `homekit-firmware/sdkconfig`（刪除後需重設 Wi-Fi SSID／密碼） 才會套用 `sdkconfig.defaults` 的新預設值。
 
 主機端單元測試（含 HomeKit 對應邏輯 `homekit_mapping`）：
 
@@ -45,7 +45,7 @@ bash firmware-common/tests/run_tests.sh
 
 | 選項 | 預設 | 說明 |
 | :--- | :--- | :--- |
-| `TAIXIA_WIFI_SSID` | 空字串 | **必填**。2.4GHz Wi-Fi 名稱；留空時日誌會報錯、裝置不會連網 |
+| `TAIXIA_WIFI_SSID` | 空字串 | **必填**。2.4GHz Wi-Fi 名稱；留空時**編譯會失敗**（`static_assert`） |
 | `TAIXIA_WIFI_PASSWORD` | 空字串 | **必填**（開放網路除外）。僅存在 Kconfig／RAM，不寫入 flash（`WIFI_STORAGE_RAM`） |
 | `TAIXIA_HAP_SETUP_CODE` | `238-04-195` | HomeKit 設定碼，格式 `xxx-xx-xxx`；請避免 `123-45-678` 等 HAP 禁用碼 |
 | `TAIXIA_HAP_SETUP_ID` | `TXAC` | 4 位英數 Setup ID |
@@ -57,6 +57,14 @@ bash firmware-common/tests/run_tests.sh
 | `TAIXIA_FACTORY_RESET_GPIO` | 9 | BOOT 鍵（Common） |
 
 另有 `TAIXIA_POLL_INTERVAL_MS`、`TAIXIA_CMD_*`、`TAIXIA_WIFI_MAX_TX_POWER_QDBM`、`TAIXIA_OTA_HTTP_PORT` 等共用選項，見 `firmware-common/taixia_core/Kconfig`。
+
+---
+
+## 連接埠
+
+- **HAP（HomeKit）監聽 8080**（`sdkconfig.defaults` 設 `CONFIG_HAP_HTTP_SERVER_PORT=8080`）。
+- **OTA／`/status` 監聽 80**（`TAIXIA_OTA_HTTP_PORT`，與 Matter 版一致）。兩者不可同埠，否則後啟動者 `httpd_start` 失敗。
+- `CONFIG_LWIP_MAX_SOCKETS=20`：HAP httpd（`max_open_sockets` 8 + 3 內部）加 OTA httpd（2 + 3）超過預設 10。
 
 ---
 
@@ -94,7 +102,7 @@ HAP Bridge 架構：橋接器（aid 1）＋各功能一個 Bridged Accessory。*
 
 - **模式**：Cool 恆有；Heat 依機型是否支援暖氣；**Auto 只看機型是否支援自動，不要求有暖氣**，所以冷專機也能在冷氣磁磚選「自動」（不另設自動開關）。
 - **送風／除濕模式**：冷氣磁磚 `Active=1`、狀態顯示 **Idle**，目標模式維持最後一次的冷／暖／自動，對應的送風／除濕 Switch 顯示開。此時在冷氣磁磚改模式即切到該模式。關機時 `Active=0`、所有模式 Switch 顯示關。
-- **溫度**：冷氣只有單一設定溫度，Cooling／Heating 兩個門檻回報同一值；寫入時 Cool 取 Cooling、Heat 取 Heating、Auto 取本次被改動的那個。範圍與步進依能力偵測（暖氣模式可設 26–32°C）。
+- **溫度**：冷氣只有單一設定溫度，Cooling／Heating 兩個門檻回報同一值；寫入時 Cool 只認 Cooling、Heat 只認 Heating；Auto（以及關機／送風／除濕時，以實際生效的 HVAC 目標判斷）取與目前回報值不同的那個門檻，與回報值相同者視為回聲而忽略。範圍與步進依偵測到的機型能力。
 - **風速（RotationSpeed）**：1–33% 低、34–66% 中、67–100% 高、0% 關機。冷氣回報「自動風速」時顯示 **50%**；v1 無法從 HomeKit 選擇自動風速。
 - **擺風（SwingMode）**：**單軸**。機型有上下擺風則對應上下擺動，否則對應左右擺動，不同時暴露兩軸。
 - 對已開機的冷氣再寫入 `Active=1` 是 no-op（不送任何 UART 指令）。
@@ -115,7 +123,7 @@ curl -X POST http://<device-ip>/ota \
   --data-binary @homekit-firmware/build/taixia-homekit.bin
 ```
 
-- 啟用 Bootloader 回滾（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`）。HomeKit 版在「**取得 IP 且 `hap_start()` 成功**」後才開始倒數，運行 `TAIXIA_OTA_CONFIRM_DELAY_SEC`（預設 30）秒後日誌出現 `OTA firmware confirmed valid`。HAP 起不來或連不上網的韌體不會被確認，重開機後自動回滾到上一版。
+- 啟用 Bootloader 回滾（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`）。HomeKit 版在「**取得 IP 且 `hap_start()` 成功**」後才開始倒數，運行 `TAIXIA_OTA_CONFIRM_DELAY_SEC`（預設 30）秒後日誌出現 `OTA firmware confirmed valid`。HAP 起不來、OTA 伺服器起不來或連不上網的韌體不會被確認。新韌體若在開機後 300 秒內仍未確認，裝置會**自動重開機**，由 bootloader 回滾到上一版（不需手動斷電）。
 - 預設 Token 開機時會印警告，請在 menuconfig 改掉。
 
 ---
@@ -127,6 +135,12 @@ curl -X POST http://<device-ip>/ota \
 - 會清除：**HomeKit 配對**（`hap_reset_pairings()`，非同步，完成後自動重啟）與**能力快取**（NVS 命名空間 `taixia_cap`）。
 - **不會**動：Matter fabric 與其他 CHIP NVS 資料。Matter 版自己的 BOOT 重置行為不變。
 - 重置後家庭 App 中需移除舊配件並重新配對。
+
+---
+
+## 實機驗證清單
+
+見 [docs/homekit-device-checklist.md](../docs/homekit-device-checklist.md)。
 
 ---
 
@@ -142,30 +156,29 @@ curl -X POST http://<device-ip>/ota \
 
 ---
 
-## SDK 研究紀錄（Task 1，自原始碼確認）
+## SDK 研究紀錄（自原始碼確認）
 
-Paths relative to `third_party/esp-homekit-sdk/components/homekit/`.
+路徑相對於 `third_party/esp-homekit-sdk/components/homekit/`。
 
-(a) NVS partitions
-- Runtime keystore (pairings, keys, c#): `CONFIG_HAP_PLATFORM_DEF_NVS_RUNTIME_PARTITION`, default `"nvs"`
-  (`esp_hap_platform/Kconfig:97-101`, returned at `esp_hap_platform/src/hap_platform_keystore.c:31-34`,
-  initialised at `esp_hap_core/src/esp_hap_keystore.c:38-39`). Matches the existing `nvs` partition.
-- Factory keystore (setup info): `CONFIG_HAP_PLATFORM_DEF_NVS_FACTORY_PARTITION`, default `"factory_nvs"`
-  (`esp_hap_platform/Kconfig:103-107`, `hap_platform_keystore.c:36-39`). Absent partition is tolerated
-  (`esp_hap_keystore.c:44-46` ignores the return value), but `sdkconfig.defaults` points it at the existing
-  `fctry` partition so no partition-table change is needed.
-- Encryption is only used when `CONFIG_NVS_ENCRYPTION` is set (`hap_platform_keystore.c:41-77`); it is off here.
+(a) NVS 分區
+- 執行期 keystore（配對、金鑰、c#）：`CONFIG_HAP_PLATFORM_DEF_NVS_RUNTIME_PARTITION`，預設 `"nvs"`
+  （`esp_hap_platform/Kconfig:97-101`，回傳於 `esp_hap_platform/src/hap_platform_keystore.c:31-34`，
+  初始化於 `esp_hap_core/src/esp_hap_keystore.c:38-39`），對應既有的 `nvs` 分區。
+- 出廠 keystore（設定資訊）：`CONFIG_HAP_PLATFORM_DEF_NVS_FACTORY_PARTITION`，預設 `"factory_nvs"`
+  （`esp_hap_platform/Kconfig:103-107`，`hap_platform_keystore.c:36-39`）。分區不存在也能容忍
+  （`esp_hap_keystore.c:44-46` 忽略回傳值），但 `sdkconfig.defaults` 已改指向既有的 `fctry` 分區，因此不需更動分區表。
+- 僅在設定 `CONFIG_NVS_ENCRYPTION` 時才加密（`hap_platform_keystore.c:41-77`）；此處未啟用。
 
-(b) Config number: `int hap_update_config_number();` (`esp_hap_core/include/hap.h:396`, impl
-`esp_hap_core/src/esp_hap_main.c:239-242`; returns HAP_SUCCESS/HAP_FAIL, increments c# by 1, async event).
-Auto-called on bridged accessory add/remove after `hap_start()` (`esp_hap_core/src/esp_hap_acc.c:417-419, 429-431`)
-unless `hap_cfg_t.disable_config_num_update` is true (`hap.h:348-352`, set via `hap_set_config()` `hap.h:386`).
-c# also increments on firmware upgrade.
+(b) 配置編號：`int hap_update_config_number();`（`esp_hap_core/include/hap.h:396`，實作
+`esp_hap_core/src/esp_hap_main.c:239-242`；回傳 HAP_SUCCESS／HAP_FAIL，c# 加 1，非同步事件）。
+`hap_start()` 之後新增／移除 Bridged Accessory 時會自動呼叫（`esp_hap_core/src/esp_hap_acc.c:417-419, 429-431`），
+除非 `hap_cfg_t.disable_config_num_update` 為 true（`hap.h:348-352`，由 `hap_set_config()` 設定，`hap.h:386`）。
+韌體升級時 c# 也會遞增。
 
-(c) Reset pairings: `int hap_reset_pairings();` (`esp_hap_core/include/hap.h:1404`, impl
-`esp_hap_core/src/esp_hap_main.c:302-305`). Async; also resets accessory id/keys/c# and reboots
-(emits `HAP_EVENT_ACC_REBOOTING`). Related: `hap_reset_homekit_data()` (`hap.h:1387`),
-`hap_reset_to_factory()` (`hap.h:1356`).
+(c) 重置配對：`int hap_reset_pairings();`（`esp_hap_core/include/hap.h:1404`，實作
+`esp_hap_core/src/esp_hap_main.c:302-305`）。非同步；同時重置配件 ID／金鑰／c# 並重開機
+（發出 `HAP_EVENT_ACC_REBOOTING`）。相關但**不可使用**：`hap_reset_homekit_data()`（`hap.h:1387`）與
+`hap_reset_to_factory()`（`hap.h:1356`）——它們會呼叫 `esp_wifi_restore()` 或清除整個預設 NVS，會連帶抹掉 Matter 資料。
 
-Note: `hap_get_setup_payload()` from the plan does not exist; the API is
-`char *esp_hap_get_setup_payload(char *setup_code, char *setup_id, bool wac_support, hap_cid_t cid)` (`hap.h:1592`).
+註：原計畫中的 `hap_get_setup_payload()` 不存在，實際 API 為
+`char *esp_hap_get_setup_payload(char *setup_code, char *setup_id, bool wac_support, hap_cid_t cid)`（`hap.h:1592`）。

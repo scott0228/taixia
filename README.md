@@ -40,6 +40,7 @@ Panasonic
 | 冷氣呈現 | Thermostat + 風扇 + 各模式獨立開關磁磚 | 單一冷氣（HeaterCooler）磁磚，內含冷／暖／自動、風速、擺風；送風／除濕另有開關 |
 | 記憶體 | 吃緊（需調校 BLE／Wi-Fi 緩衝） | 預期較寬裕（關閉 BLE，實機數據待補） |
 | 更換 Wi-Fi | 重新配對即可 | 修改 Kconfig 後重新燒錄 |
+| 區網連接埠 | OTA／`/status` 在 80 | HAP 在 **8080**；OTA／`/status` 在 80 |
 
 如何選擇：
 
