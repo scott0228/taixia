@@ -1,6 +1,8 @@
 idf_component_register(
     SRCS
         "app_main.cpp"
+        "homekit_ac_bridge.cpp"
+        "homekit_mapping.cpp"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -8,6 +10,8 @@ idf_component_register(
         esp_hap_core
         esp_hap_apple_profiles
         esp_netif
+        esp_timer
         esp_wifi
         nvs_flash
+        taixia_core
 )

@@ -23,4 +23,46 @@ menu "TaiXia HomeKit Air Conditioner Configuration"
         string "HomeKit bridge name"
         default "TaiXia 冷氣"
 
+    comment "Optional accessories (still require AC capability support)"
+
+    config TAIXIA_HK_MODE_FAN_ONLY
+        bool "Expose the fan-only mode switch (aid 3)"
+        default y
+
+    config TAIXIA_HK_MODE_DRY
+        bool "Expose the dry mode switch (aid 4)"
+        default y
+
+    config TAIXIA_HK_INDOOR_HUMIDITY
+        bool "Expose the indoor humidity sensor (aid 5)"
+        default y
+
+    config TAIXIA_HK_OUTDOOR_TEMP
+        bool "Expose the outdoor temperature sensor (aid 6)"
+        default y
+
+    config TAIXIA_HK_FAULT
+        bool "Expose the fault contact sensor (aid 7)"
+        default y
+
+    config TAIXIA_HK_ECO
+        bool "Expose the eco switch (aid 8)"
+        default y
+
+    config TAIXIA_HK_BOOST
+        bool "Expose the boost switch (aid 9)"
+        default y
+
+    config TAIXIA_HK_MILDEW_PROOF
+        bool "Expose the mildew-proof switch (aid 10)"
+        default y
+
+    config TAIXIA_HK_FROST_WASH
+        bool "Expose the frost-wash switch (aid 11)"
+        default y
+
+    config TAIXIA_HK_BEEPER
+        bool "Expose the beeper switch (aid 12)"
+        default y
+
 endmenu
