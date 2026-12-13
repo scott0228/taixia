@@ -1,7 +1,6 @@
 idf_component_register(
     SRCS
         "app_main.cpp"
-        "http_ota.cpp"
         "matter_ac_bridge.cpp"
     INCLUDE_DIRS
         "."

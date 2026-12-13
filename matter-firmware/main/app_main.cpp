@@ -84,7 +84,12 @@ void maybe_start_http_ota_on_chip_thread() {
       server.GetCommissioningWindowManager().IsCommissioningWindowOpen()) {
     return;
   }
-  taixia::start_http_ota_server(&g_uart, &g_bridge);
+  taixia::start_http_ota_server(
+      &g_uart,
+      [](char *b, size_t n, void *c) {
+        return static_cast<const taixia::MatterAcBridge *>(c)->write_status_json(b, n);
+      },
+      &g_bridge);
 }
 
 void wifi_ip_event_handler(void *, esp_event_base_t base, int32_t event_id, void *) {

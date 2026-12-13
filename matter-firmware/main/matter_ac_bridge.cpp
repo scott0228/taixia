@@ -1,6 +1,7 @@
 #include "matter_ac_bridge.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <cmath>
 
@@ -623,6 +624,34 @@ MatterAcBridge::Diag MatterAcBridge::get_diag() const {
   d.ep_frost_wash = ep_frost_wash_;
   d.ep_beeper = ep_beeper_;
   return d;
+}
+
+int MatterAcBridge::write_status_json(char *buf, size_t len) const {
+  const Diag bdiag = get_diag();
+  const int n = std::snprintf(
+      buf, len,
+      ",\"cb_count\":%lu,\"last_cb\":{\"ep\":%u,\"cluster\":%lu,\"attr\":%lu,\"val\":%lu},"
+      "\"eps\":{\"ac\":%u,\"fan\":%u,\"mode_fan\":%u,\"mode_dry\":%u,\"mode_auto\":%u,"
+      "\"eco\":%u,\"boost\":%u,\"mildew\":%u,\"frost_wash\":%u,\"beeper\":%u}",
+      static_cast<unsigned long>(bdiag.cb_count),
+      static_cast<unsigned>(bdiag.last_ep),
+      static_cast<unsigned long>(bdiag.last_cluster),
+      static_cast<unsigned long>(bdiag.last_attr),
+      static_cast<unsigned long>(bdiag.last_val),
+      static_cast<unsigned>(bdiag.ep_thermostat),
+      static_cast<unsigned>(bdiag.ep_fan),
+      static_cast<unsigned>(bdiag.ep_mode_fan),
+      static_cast<unsigned>(bdiag.ep_mode_dry),
+      static_cast<unsigned>(bdiag.ep_mode_auto),
+      static_cast<unsigned>(bdiag.ep_eco),
+      static_cast<unsigned>(bdiag.ep_boost),
+      static_cast<unsigned>(bdiag.ep_mildew),
+      static_cast<unsigned>(bdiag.ep_frost_wash),
+      static_cast<unsigned>(bdiag.ep_beeper));
+  if (n < 0 || static_cast<size_t>(n) >= len) {
+    return -1;
+  }
+  return n;
 }
 
 void MatterAcBridge::current_effective_power_mode(bool &power, AcMode &mode) const {

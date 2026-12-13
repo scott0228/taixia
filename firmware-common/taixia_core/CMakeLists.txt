@@ -2,13 +2,17 @@ idf_component_register(
     SRCS
         "board.cpp"
         "capability_cache.cpp"
+        "http_ota.cpp"
         "sync_policy.cpp"
         "taixia_codec.cpp"
         "taixia_uart.cpp"
     INCLUDE_DIRS
         "."
     REQUIRES
+        app_update
         driver
+        esp_app_format
+        esp_http_server
         esp_timer
         esp_wifi
         nvs_flash

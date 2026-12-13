@@ -60,6 +60,10 @@ class MatterAcBridge {
   };
   Diag get_diag() const;
 
+  // Writes the bridge fields of the /status "diag" object as a comma-prefixed fragment.
+  // Returns bytes written (excluding NUL) or -1 on error/truncation.
+  int write_status_json(char *buf, size_t len) const;
+
  private:
   static constexpr uint32_t kWriteSettleMs = 1500;
 
